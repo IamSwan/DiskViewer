@@ -2,6 +2,7 @@
 
 pub mod disks;
 pub mod engine;
+pub mod headless;
 mod listing;
 mod scan;
 mod snapshot;
