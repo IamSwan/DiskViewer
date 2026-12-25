@@ -1,6 +1,6 @@
 //! The disks the screen knows about, and their scans.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -30,13 +30,38 @@ struct Known {
     last_seen: u64,
     /// The last completed scan.
     result: Option<Arc<Folder>>,
+    /// When `result` was scanned.
+    scanned: u64,
+    /// The write time of the snapshot file as last read or written here.
+    read: Option<SystemTime>,
     scan: Option<Arc<Scan>>,
+}
+
+impl Known {
+    fn new(volume: Volume) -> Self {
+        Known {
+            volume,
+            connected: false,
+            last_seen: 0,
+            result: None,
+            scanned: 0,
+            read: None,
+            scan: None,
+        }
+    }
 }
 
 pub struct Engine {
     /// Where snapshots are kept: the only place the app writes.
     dir: PathBuf,
     known: Mutex<Vec<Known>>,
+}
+
+/// The letter in a saved name such as `OS (C:)`.
+fn letter_in(name: &str) -> char {
+    name.strip_suffix(":)")
+        .and_then(|name| name.chars().next_back())
+        .unwrap_or(' ')
 }
 
 fn now() -> u64 {
@@ -97,17 +122,11 @@ impl Engine {
             let i = match known.iter().position(|k| k.volume.id == volume.id) {
                 Some(i) => i,
                 None => {
-                    known.push(Known {
-                        volume: Volume {
-                            id: volume.id.clone(),
-                            name: String::new(),
-                            ..volume
-                        },
-                        connected: false,
-                        last_seen: 0,
-                        result: None,
-                        scan: None,
-                    });
+                    known.push(Known::new(Volume {
+                        id: volume.id.clone(),
+                        name: String::new(),
+                        ..volume
+                    }));
                     known.len() - 1
                 }
             };
@@ -146,39 +165,38 @@ impl Engine {
         // A volume that no longer answers was unplugged: what was found is partial.
         let space = disks::space(id);
         let complete = !scan.lost() && space.is_some();
-        let older = if complete {
-            None
-        } else {
-            snapshot::load(&snapshot::file(&self.dir, id))
-        };
+        // What was found is partial: the saved scan is better, if there is one.
+        if !complete {
+            self.load(&snapshot::file(&self.dir, id));
+        }
 
         let meta = self.with(id, |k| {
             if let Some((total, free)) = space {
                 (k.volume.total, k.volume.free) = (total, free);
             }
-            if complete {
+            let saved = now();
+            // Without an older scan the partial one is shown, unsaved, as long as the
+            // disk is still there to be looked at.
+            if complete || (k.result.is_none() && space.is_some()) {
                 k.result = Some(root.clone());
-            } else if k.result.is_none() {
-                // The previous scan if there is one; else the partial one, unsaved,
-                // as long as the disk is still there to be looked at.
-                k.result = older
-                    .map(|(_, folder)| Arc::new(folder))
-                    .or_else(|| space.is_some().then(|| root.clone()));
+                k.scanned = saved;
             }
             Meta {
                 id: k.volume.id.clone(),
                 name: k.volume.name.clone(),
                 total: k.volume.total,
                 free: k.volume.free,
-                saved: now(),
+                saved,
             }
         });
-        if complete
-            && let Some(meta) = meta
-            && let Err(error) = snapshot::save(&self.dir, meta, &root)
-        {
-            // The scan is still shown; it just won't be there once the disk is gone.
-            eprintln!("could not save the scan of {id}: {error}");
+        if complete && let Some(meta) = meta {
+            match snapshot::save(&self.dir, meta, &root) {
+                Ok(written) => {
+                    self.with(id, |k| k.read = Some(written));
+                }
+                // The scan is still shown; it just won't be there once the disk is gone.
+                Err(error) => eprintln!("could not save the scan of {id}: {error}"),
+            }
         }
         self.with(id, |k| k.scan = None);
     }
@@ -193,41 +211,75 @@ impl Engine {
         known.iter_mut().find(|k| k.volume.id == id).map(change)
     }
 
-    /// Adds the disks that aren't connected but were scanned before.
+    /// Takes in the saved scans: those of connected disks, so that they show at once,
+    /// and those of disks that aren't there.
     pub fn load_snapshots(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
         for path in entries.flatten().map(|entry| entry.path()) {
-            if path.extension().is_none_or(|e| e != "json") {
-                continue;
+            if path.extension().is_some_and(|e| e == "json") {
+                self.load(&path);
             }
-            let Some((meta, root)) = snapshot::load(&path) else {
-                continue;
-            };
-            let mut known = self.known.lock().unwrap();
-            if known.iter().any(|k| k.volume.id == meta.id) {
-                continue;
-            }
-            known.push(Known {
-                volume: Volume {
-                    id: meta.id,
-                    name: meta.name,
-                    letter: ' ',
-                    total: meta.total,
-                    free: meta.free,
-                    unique_ids: false,
-                },
-                connected: false,
-                last_seen: meta.saved,
-                result: Some(Arc::new(root)),
-                scan: None,
-            });
         }
+    }
+
+    /// Takes in one saved scan, unless it was read before or memory has a newer one.
+    fn load(&self, path: &Path) {
+        let Ok(read) = path.metadata().and_then(|file| file.modified()) else {
+            return;
+        };
+        let seen = self
+            .known
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| k.read == Some(read) && snapshot::file(&self.dir, &k.volume.id) == path);
+        if seen {
+            return;
+        }
+        // Read without the lock: list_disks must not wait for a large file.
+        let Some((meta, root)) = snapshot::load(path) else {
+            return;
+        };
+        let mut known = self.known.lock().unwrap();
+        let i = match known.iter().position(|k| k.volume.id == meta.id) {
+            Some(i) => i,
+            None => {
+                known.push(Known::new(Volume {
+                    id: meta.id,
+                    name: String::new(),
+                    letter: ' ',
+                    total: 0,
+                    free: 0,
+                    unique_ids: false,
+                }));
+                known.len() - 1
+            }
+        };
+        let k = &mut known[i];
+        k.read = Some(read);
+        if k.result.is_some() && meta.saved <= k.scanned {
+            return;
+        }
+        // A connected disk knows these better than the file does.
+        if !k.connected {
+            k.volume.letter = letter_in(&meta.name);
+            k.volume.name = meta.name;
+            (k.volume.total, k.volume.free) = (meta.total, meta.free);
+            k.last_seen = k.last_seen.max(meta.saved);
+        }
+        k.result = Some(Arc::new(root));
+        k.scanned = meta.saved;
     }
 
     pub fn open_folder(&self, id: &str, path: &[String]) -> Result<View, String> {
         let unknown = || "This folder is no longer there.".to_owned();
+        // The first folder asked for after a launch must not miss its saved scan
+        // because load_snapshots hasn't got to it yet.
+        if self.with(id, |k| k.result.is_none()) == Some(true) {
+            self.load(&snapshot::file(&self.dir, id));
+        }
         let (result, scan, used) = self
             .with(id, |k| {
                 let used = k.volume.total.saturating_sub(k.volume.free);
@@ -320,6 +372,56 @@ mod tests {
         engine
             .with(id, |k| assert!(!k.connected && k.last_seen > 0))
             .unwrap();
+    }
+
+    #[test]
+    fn saved_scan_shows_on_a_connected_disk_until_a_newer_one() {
+        let disk = TestDir::new();
+        let data = TestDir::new();
+        disk.file("sub/first.bin", 32 * BLOCK);
+        let id = disk.path().to_str().unwrap();
+        let size = |engine: &Engine| engine.open_folder(id, &["sub".into()]).unwrap().total;
+        let scanned = |engine: &Engine| engine.with(id, |k| k.scanned).unwrap();
+
+        let first = Arc::new(Engine::new(data.path().to_owned()));
+        first.update(vec![volume(id)]);
+        wait(&first, id);
+        let file = snapshot::file(data.path(), id);
+        // The next read of its own file would be a waste.
+        let written = file.metadata().unwrap().modified().unwrap();
+        assert_eq!(first.with(id, |k| k.read), Some(Some(written)));
+        disk.file("sub/second.bin", 16 * BLOCK);
+
+        // Connected, and nothing scanned yet: the first folder asked for is the saved one.
+        let engine = Arc::new(Engine::new(data.path().to_owned()));
+        engine.known.lock().unwrap().push(Known::new(volume(id)));
+        engine.with(id, |k| k.connected = true).unwrap();
+        assert_eq!(size(&engine), 32 * BLOCK);
+        assert_eq!(scanned(&engine), scanned(&first));
+        engine.start_scan(id);
+        wait(&engine, id);
+        assert_eq!(size(&engine), 48 * BLOCK);
+
+        // An older file never replaces what is in memory; a newer one does.
+        let replace = |saved: u64, seconds: u64| {
+            let (mut meta, _) = snapshot::load(&file).unwrap();
+            meta.saved = saved;
+            snapshot::save(data.path(), meta, &Folder::default()).unwrap();
+            // Set by hand: two quick writes can get the same time.
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(written + Duration::from_secs(seconds))
+                .unwrap();
+            engine.load_snapshots();
+        };
+        replace(1, 10);
+        assert_eq!(size(&engine), 48 * BLOCK);
+        let later = scanned(&engine) + 1000;
+        replace(later, 20);
+        assert!(engine.open_folder(id, &["sub".into()]).is_err());
+        assert_eq!(scanned(&engine), later);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,16 +54,26 @@ pub fn file(dir: &Path, id: &str) -> PathBuf {
     dir.join(format!("{name}.json"))
 }
 
-pub fn save(dir: &Path, meta: Meta, root: &Folder) -> io::Result<()> {
+/// Returns the write time of the new file.
+pub fn save(dir: &Path, meta: Meta, root: &Folder) -> io::Result<SystemTime> {
     let path = file(dir, &meta.id);
     fs::create_dir_all(dir)?;
-    // Written beside and renamed, so a crash can't leave half a snapshot.
-    let temp = path.with_extension("tmp");
-    let mut out = fs::File::create(&temp)?;
-    out.write_all(&encode(meta, root)?)?;
+    // Written beside and renamed, so a crash can't leave half a snapshot. Named by
+    // process: two can save the same disk at once.
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let saved = write(&temp, &encode(meta, root)?)
+        .and_then(|written| fs::rename(&temp, &path).map(|()| written));
+    if saved.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    saved
+}
+
+fn write(path: &Path, bytes: &[u8]) -> io::Result<SystemTime> {
+    let mut out = fs::File::create(path)?;
+    out.write_all(bytes)?;
     out.sync_all()?;
-    drop(out);
-    fs::rename(temp, path)
+    out.metadata()?.modified()
 }
 
 fn encode(meta: Meta, root: &Folder) -> io::Result<Vec<u8>> {
@@ -210,6 +221,16 @@ mod tests {
         let mut path = vec!["deep".to_owned()];
         path.extend(vec!["d".to_owned(); 200]);
         assert_eq!(&*loaded.find(&path).unwrap().items[0].name, "leaf");
+    }
+
+    #[test]
+    fn failed_save_leaves_nothing_behind() {
+        let dir = TestDir::new();
+        // A folder where the snapshot goes: the rename fails.
+        fs::create_dir(file(dir.path(), &meta().id)).unwrap();
+
+        assert!(save(dir.path(), meta(), &Folder::default()).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

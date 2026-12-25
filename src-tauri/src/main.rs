@@ -56,7 +56,7 @@ fn main() {
             let dir = app.path().local_data_dir()?.join("DiskViewer");
             let engine = Arc::new(Engine::new(dir));
             app.manage(engine.clone());
-            // Connected disks first: a snapshot is only loaded for a disk that isn't one.
+            // Off the main thread, so that the window doesn't wait for either.
             std::thread::spawn(move || {
                 engine.list_disks();
                 engine.load_snapshots();
