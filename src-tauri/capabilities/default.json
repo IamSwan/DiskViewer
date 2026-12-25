@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "The screen may call the three engine commands and nothing else.",
+  "description": "The screen may call these four commands and nothing else.",
   "windows": ["main"],
-  "permissions": ["allow-list-disks", "allow-open-folder", "allow-start-scan"]
+  "permissions": ["allow-list-disks", "allow-open-folder", "allow-start-scan", "allow-open-in-explorer"]
 }

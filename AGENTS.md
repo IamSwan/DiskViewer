@@ -38,7 +38,7 @@ From `src-tauri/`:
 
 | File | Holds |
 | --- | --- |
-| `main.rs` | Tauri setup and the three commands |
+| `main.rs` | Tauri setup and the screen's four commands |
 | `lib.rs` | What the app and the command line share, and the data folder |
 | `bin/disk-viewer-cli.rs` | Entry point of the command line |
 | `headless/cli.rs` | Its arguments and output |

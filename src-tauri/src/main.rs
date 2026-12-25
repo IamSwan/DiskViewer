@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::os::windows::process::CommandExt;
 use std::sync::Arc;
 
 use tauri::{Manager, State, async_runtime::spawn_blocking};
@@ -38,6 +39,32 @@ async fn start_scan(engine: State<'_, Arc<Engine>>, disk: String) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
+/// Shows a scanned folder in File Explorer.
+#[tauri::command]
+async fn open_in_explorer(
+    engine: State<'_, Arc<Engine>>,
+    disk: String,
+    path: Vec<String>,
+) -> Result<(), String> {
+    let engine = engine.inner().clone();
+    spawn_blocking(move || {
+        let folder = engine.locate(&disk, &path)?;
+        // Given a path it can't open, Explorer shows some other folder instead of failing.
+        if !folder.is_dir() {
+            return Err("This folder is no longer there.".to_owned());
+        }
+        let windows = std::env::var("SystemRoot").map_err(|e| e.to_string())?;
+        // Quoted by hand: Explorer splits an unquoted path at commas.
+        std::process::Command::new(format!(r"{windows}\explorer.exe"))
+            .raw_arg(format!("\"{}\"", folder.display()))
+            .spawn()
+            .map(drop)
+            .map_err(|e| format!("Explorer could not start: {e}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 fn main() {
     disks::suppress_error_dialogs();
     tauri::Builder::default()
@@ -55,7 +82,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_disks,
             open_folder,
-            start_scan
+            start_scan,
+            open_in_explorer
         ])
         .run(tauri::generate_context!())
         .expect("Disk Viewer could not start");

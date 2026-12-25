@@ -362,6 +362,18 @@ impl Engine {
         }
         Ok(view)
     }
+
+    /// Where a scanned folder is on a connected disk, as a path other programs accept.
+    pub fn locate(&self, id: &str, path: &[String]) -> Result<PathBuf, String> {
+        self.open_folder(id, path)?;
+        let letter = self
+            .with(id, |k| k.connected.then_some(k.volume.letter))
+            .flatten()
+            .ok_or("This disk is not connected.")?;
+        let mut folder = PathBuf::from(format!("{letter}:\\"));
+        folder.extend(path);
+        Ok(folder)
+    }
 }
 
 #[cfg(test)]
@@ -416,6 +428,9 @@ mod tests {
         assert_eq!((sub.total, sub.missing), (32 * BLOCK, 0));
         assert!(engine.open_folder(id, &["gone".into()]).is_err());
         assert!(engine.open_folder("nope", &[]).is_err());
+        let place = engine.locate(id, &["sub".into()]).unwrap();
+        assert_eq!(place, PathBuf::from(r"T:\sub"));
+        assert!(engine.locate(id, &["gone".into()]).is_err());
 
         engine.update(Vec::new());
         engine.start_scan(id);
@@ -425,6 +440,7 @@ mod tests {
                 .unwrap()
         );
         assert!(engine.open_folder(id, &["sub".into()]).is_ok());
+        assert!(engine.locate(id, &["sub".into()]).is_err());
 
         // The next launch, without the disk.
         let engine = Engine::new(data.path().to_owned());

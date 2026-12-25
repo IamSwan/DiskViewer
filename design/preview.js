@@ -131,6 +131,8 @@ const COMMANDS = {
     const missing = path.length || !complete ? 0 : Math.max(0, used - listed);
     return { items, rest, total: used, unread: more?.unread ?? 0, missing, complete };
   },
+  // Fails like a folder deleted since the scan would, so that the message can be seen.
+  open_in_explorer: () => { throw 'This folder is no longer there.'; },
   start_scan: ({ disk: id }) => {
     const disk = disks.find((d) => d.name === id);
     if (!scanning(disk)) Object.assign(disk, { rescan: Date.now(), firstScan: false });

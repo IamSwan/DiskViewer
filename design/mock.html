@@ -30,6 +30,9 @@ button { border: 0; background: transparent; color: #14191c; font: inherit; text
 .sep { color: #6a757c; font-size: 22px; }
 .crumb { min-height: 44px; padding: 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; color: #5a656b; }
 .crumb:last-child { color: #14191c; }
+.meta { display: flex; align-items: center; gap: 16px; }
+.actions { display: flex; gap: 8px; }
+.actions button { min-width: 84px; height: 32px; padding: 0 12px; border-radius: 8px; background: #f1f4f5; color: #465057; font-size: 14px; font-weight: 600; text-align: center; }
 #total { color: #465057; }
 #rows { display: contents; }
 .row { min-height: 68px; padding: 10px 0; border-top: 1px solid #d3dade; display: flex; flex-direction: column; justify-content: center; gap: 7px; }
@@ -49,7 +52,10 @@ button { border: 0; background: transparent; color: #14191c; font: inherit; text
 <main class="contents">
 <div class="contents-head">
 <nav id="path" aria-label="Folder path"></nav>
+<div class="meta">
+<div class="actions"><button type="button">Open in Explorer</button><button type="button">Refresh</button></div>
 <span id="total"></span>
+</div>
 </div>
 <div id="rows"></div>
 </main>

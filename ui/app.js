@@ -102,7 +102,7 @@ function render({ disks, disk = null, path = [], folder, problem }) {
   const top = path.length === 0;
   const used = folder ? folder.total : disk && disk.total - disk.free;
   setText($('total'), disk ? `${size(used)} used` : '');
-  renderRefresh(disk);
+  renderActions(disk);
   contents.classList.toggle('scanning', Boolean(disk?.scanning));
   const unsorted = renderRows(folder);
   const note = problem ?? folderNote(disk, folder, top);
@@ -168,14 +168,16 @@ function renderPath(disk, path) {
   }));
 }
 
-function renderRefresh(disk) {
-  const button = $('refresh');
-  button.hidden = !disk;
+function renderActions(disk) {
+  const [button, explorer] = [$('refresh'), $('explorer')];
+  button.hidden = explorer.hidden = !disk;
   if (!disk) return;
   setText(button, disk.scanning ? 'Scanning' : 'Refresh');
   // Not the disabled attribute: that would take keyboard focus away right after pressing it.
   button.setAttribute('aria-disabled', disk.scanning || !disk.connected);
   button.title = disk.connected ? '' : 'Connect this disk to scan it again';
+  explorer.setAttribute('aria-disabled', !disk.connected);
+  explorer.title = disk.connected ? '' : 'Connect this disk to open it in Explorer';
 }
 
 function makeRow({ name, folder }) {
@@ -235,6 +237,16 @@ $('refresh').onclick = async () => {
   if ($('refresh').getAttribute('aria-disabled') === 'true') return;
   await invoke('start_scan', { disk: shown.disk }).catch(() => {}); // sync shows what is true now
   sync();
+};
+
+$('explorer').onclick = async () => {
+  if ($('explorer').getAttribute('aria-disabled') === 'true') return;
+  try {
+    await invoke('open_in_explorer', shown);
+  } catch (problem) {
+    setText($('note'), problem);
+    $('note').hidden = false;
+  }
 };
 
 window.addEventListener('keydown', (e) => {

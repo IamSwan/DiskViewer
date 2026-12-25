@@ -82,9 +82,10 @@ button {
 
 .meta { flex: 1 0 auto; display: flex; flex-direction: row-reverse; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; }
 #total { color: var(--text-2); font-variant-numeric: tabular-nums; }
-#refresh { min-width: 84px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--pane); color: var(--text-2); font-size: 14px; font-weight: 600; text-align: center; }
-#refresh:hover { background: #e2e8ea; color: var(--text); }
-#refresh[aria-disabled="true"] { background: transparent; color: var(--text-3); cursor: default; }
+.actions { display: flex; gap: 8px; }
+.actions button { min-width: 84px; height: 32px; padding: 0 12px; border-radius: 8px; background: var(--pane); color: var(--text-2); font-size: 14px; font-weight: 600; text-align: center; }
+.actions button:hover { background: #e2e8ea; color: var(--text); }
+.actions button[aria-disabled="true"] { background: transparent; color: var(--text-3); cursor: default; }
 
 /* While scanning, a blue stretch moves back and forth on the line above the rows. */
 .scan-line { position: relative; height: 2px; margin-bottom: -2px; overflow: hidden; visibility: hidden; }

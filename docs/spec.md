@@ -25,7 +25,7 @@ Clicking a disk selects it and shows its top level on the right. A disk is alrea
 ### Right: what is taking the storage
 
 - A path at the top, starting with the disk name. Clicking any part goes back to that level.
-- The total used at the current level.
+- The total used at the current level, next to two small buttons: Open in Explorer shows the current folder in File Explorer (only while the disk is connected), and Refresh scans the disk again.
 - One row per folder or file, largest first, with its name, its size and a bar. The largest row's bar is full width and the others are relative to it.
 - Folders have a chevron, and clicking one opens it. Files can't be clicked.
 
@@ -66,12 +66,13 @@ The mock uses fixed sample data. The app settles what it leaves open like this:
 
 ## Screen and engine
 
-The screen calls three Tauri commands and gets no events. It polls while a scan runs. All sizes are bytes, all times are Unix milliseconds. The engine starts the scans on launch by itself.
+The screen calls four Tauri commands and gets no events. It polls while a scan runs. All sizes are bytes, all times are Unix milliseconds. The engine starts the scans on launch by itself.
 
 ```ts
 list_disks(): Disk[]            // connected first, by drive letter; the system disk leads
 open_folder({ disk: string, path: string[] }): Folder   // [] is the top level
 start_scan({ disk: string }): void                      // no effect if already scanning
+open_in_explorer({ disk: string, path: string[] }): void   // only a scanned folder on a connected disk
 
 type Disk = {
   id: string            // stable across launches and drive letter changes
