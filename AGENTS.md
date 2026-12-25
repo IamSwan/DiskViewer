@@ -23,7 +23,6 @@ From the repo root:
 
 - Run: `npx @tauri-apps/cli@2 dev`
 - Build the installer: `npx @tauri-apps/cli@2 build` (output in `src-tauri/target/release/bundle/nsis/`)
-
 - Test the screen's formatting: `node --test ui-tests/format.test.mjs`
 - See every screen state with invented data: `python -m http.server 8000`, then open `/design/preview.html?state=main` (states are listed in `design/preview.js`)
 
