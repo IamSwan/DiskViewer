@@ -13,6 +13,7 @@ You need Rust (stable, MSVC), the WebView2 runtime and Node.
 ```powershell
 npx @tauri-apps/cli@2 dev      # run
 npx @tauri-apps/cli@2 build    # installer, in src-tauri/target/release/bundle/nsis/
+node --test ui-tests/format.test.mjs
 cd src-tauri
 cargo test
 cargo clippy --all-targets -- -D warnings
