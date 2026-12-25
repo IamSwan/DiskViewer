@@ -1,9 +1,9 @@
 //! The disks the screen knows about, and their scans.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -22,6 +22,11 @@ pub struct Disk {
     pub total: u64,
     pub free: u64,
     pub last_seen: Option<u64>,
+    // The rest is for the command line; the screen isn't sent it.
+    #[serde(skip)]
+    pub letter: char,
+    #[serde(skip)]
+    pub scanned_at: Option<u64>,
 }
 
 struct Known {
@@ -54,7 +59,12 @@ impl Known {
 pub struct Engine {
     /// Where snapshots are kept: the only place the app writes.
     dir: PathBuf,
+    volumes: Box<dyn Fn() -> Vec<Volume> + Send + Sync>,
+    /// The app scans every disk as it appears; the command line only when asked.
+    scan_on_connect: bool,
     known: Mutex<Vec<Known>>,
+    /// Signalled when a scan has ended.
+    ended: Condvar,
 }
 
 /// The letter in a saved name such as `OS (C:)`.
@@ -71,16 +81,32 @@ fn now() -> u64 {
 }
 
 impl Engine {
+    /// The app's engine: connected disks are scanned as they appear.
     pub fn new(dir: PathBuf) -> Self {
         Engine {
             dir,
+            volumes: Box::new(disks::list),
+            scan_on_connect: true,
             known: Mutex::default(),
+            ended: Condvar::new(),
+        }
+    }
+
+    /// An engine that only scans on `start_scan`, on the disks `volumes` finds.
+    pub fn on_demand(
+        dir: PathBuf,
+        volumes: impl Fn() -> Vec<Volume> + Send + Sync + 'static,
+    ) -> Self {
+        Engine {
+            volumes: Box::new(volumes),
+            scan_on_connect: false,
+            ..Engine::new(dir)
         }
     }
 
     pub fn list_disks(self: &Arc<Self>) -> Vec<Disk> {
         // Asked before locking: open_folder must not wait for a slow disk.
-        self.update(disks::list());
+        self.update((self.volumes)());
         let system = std::env::var("SystemDrive")
             .ok()
             .and_then(|drive| drive.chars().next());
@@ -108,11 +134,14 @@ impl Engine {
                 total: k.volume.total,
                 free: k.volume.free,
                 last_seen: (!k.connected).then_some(k.last_seen),
+                letter: k.volume.letter,
+                scanned_at: k.result.is_some().then_some(k.scanned),
             })
             .collect()
     }
 
-    /// Takes in the volumes present now, and scans those that have just appeared.
+    /// Takes in the volumes present now; the app's engine scans those that have just
+    /// appeared.
     pub(crate) fn update(self: &Arc<Self>, volumes: Vec<Volume>) {
         let mut known = self.known.lock().unwrap();
         for k in known.iter_mut() {
@@ -135,7 +164,7 @@ impl Engine {
             k.volume = volume;
             k.connected = true;
             k.last_seen = now();
-            if appeared {
+            if appeared && self.scan_on_connect {
                 self.scan(k);
             }
         }
@@ -199,6 +228,39 @@ impl Engine {
             }
         }
         self.with(id, |k| k.scan = None);
+        self.ended.notify_all();
+    }
+
+    /// Blocks while a scan of `id` runs, at most until `deadline`. True if it still
+    /// runs.
+    pub fn wait(&self, id: &str, deadline: Option<Instant>) -> bool {
+        let running =
+            |known: &mut Vec<Known>| known.iter().any(|k| k.volume.id == id && k.scan.is_some());
+        let known = self.known.lock().unwrap();
+        match deadline {
+            None => {
+                drop(self.ended.wait_while(known, running).unwrap());
+                false
+            }
+            Some(deadline) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let ended = self.ended.wait_timeout_while(known, left, running);
+                running(&mut ended.unwrap().0)
+            }
+        }
+    }
+
+    /// When the scan that `open_folder` answers from was made.
+    pub fn scanned_at(&self, id: &str) -> Option<u64> {
+        self.with(id, |k| k.result.is_some().then_some(k.scanned))
+            .flatten()
+    }
+
+    /// Makes `id` look as if a scan were running that never ends.
+    #[cfg(test)]
+    pub(crate) fn stall(&self, id: &str) {
+        let scan = Arc::new(Scan::new(PathBuf::from(id), true));
+        self.with(id, |k| k.scan = Some(scan));
     }
 
     #[cfg(test)]
@@ -304,7 +366,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use super::*;
     use crate::test_dir::TestDir;

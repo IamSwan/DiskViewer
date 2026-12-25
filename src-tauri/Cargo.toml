@@ -2,6 +2,7 @@
 name = "disk-viewer"
 version = "1.0.0"
 edition = "2024"
+default-run = "disk-viewer"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

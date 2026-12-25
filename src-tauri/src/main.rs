@@ -1,22 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod disks;
-mod engine;
-mod listing;
-mod scan;
-mod snapshot;
-mod tree;
-
-#[cfg(test)]
-mod real_run;
-#[cfg(test)]
-mod test_dir;
-
 use std::sync::Arc;
 
 use tauri::{Manager, State, async_runtime::spawn_blocking};
 
-use engine::{Disk, Engine};
+use disk_viewer::engine::{Disk, Engine};
+use disk_viewer::{data_dir, disks, tree};
 
 // The commands are async and hand off to a blocking thread: a sleeping disk can
 // take seconds to answer, and the window must not wait for it.
@@ -53,7 +42,7 @@ fn main() {
     disks::suppress_error_dialogs();
     tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().local_data_dir()?.join("DiskViewer");
+            let dir = data_dir().ok_or("LOCALAPPDATA is not set")?;
             let engine = Arc::new(Engine::new(dir));
             app.manage(engine.clone());
             // Off the main thread, so that the window doesn't wait for either.
