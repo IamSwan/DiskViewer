@@ -19,8 +19,8 @@ const STATELESS: &str = "2026-07-28";
 const HANDSHAKE: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion";
 const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
-/// The longest one call waits for a scan.
-const WAIT: Duration = Duration::from_secs(20);
+/// The longest one call waits for a scan: under 20 s once the answer is sent.
+const WAIT: Duration = Duration::from_millis(19_800);
 
 const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
@@ -392,6 +392,25 @@ mod tests {
                           "params": {"_meta": {VERSION_KEY: STATELESS}}});
         let bare = ask(&engine, &bare.to_string());
         assert_eq!(bare["error"]["code"], INVALID_PARAMS);
+    }
+
+    #[test]
+    fn a_waiting_call_holds_up_neither_others_nor_the_end() {
+        let (disk, data) = (TestDir::new(), TestDir::new());
+        let engine = engine_on(&disk, &data);
+        engine.list_disks();
+        engine.stall(disk.path().to_str().unwrap());
+
+        let replies = served(
+            engine,
+            &[
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"open_folder","arguments":{"path":"T:"}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            ],
+        );
+
+        // Back while the call still waits for its scan.
+        assert_eq!(replies, [json!({"jsonrpc": "2.0", "id": 2, "result": {}})]);
     }
 
     #[test]
