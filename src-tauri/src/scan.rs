@@ -444,6 +444,48 @@ mod tests {
         assert_eq!(view.total, 40);
     }
 
+    /// What `dir` holds, walked one entry at a time.
+    fn walk(dir: &Path) -> u64 {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                match entry.file_type().unwrap().is_dir() {
+                    true => walk(&entry.path()),
+                    false => entry.metadata().unwrap().len(),
+                }
+            })
+            .sum()
+    }
+
+    fn assert_matches(folder: &Folder, dir: &Path) {
+        assert_eq!(folder.size(), walk(dir), "{}", dir.display());
+        for item in &folder.items {
+            if let Some(sub) = &item.folder {
+                assert_matches(sub, &dir.join(&*item.name));
+            }
+        }
+    }
+
+    #[test]
+    fn many_workers_agree_with_a_plain_walk() {
+        let dir = TestDir::new();
+        // 3,000 folders, few of them with data, to keep the test quick.
+        for i in 0..3000 {
+            let folder = format!("{}/{}/{}", i / 300, i / 15 % 20, i % 15);
+            match i % 10 {
+                0 => dir.file(&format!("{folder}/data"), BLOCK),
+                _ => dir.folder(&folder),
+            }
+        }
+
+        let root = Scan::new(dir.path().to_owned(), true).run_with(32);
+
+        assert_eq!(root.size(), 300 * BLOCK);
+        assert_eq!(root.unread, 0);
+        assert_matches(&root, dir.path());
+    }
+
     #[test]
     fn a_path_that_is_no_volume_gets_few_workers() {
         let dir = TestDir::new();
