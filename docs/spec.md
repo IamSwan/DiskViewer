@@ -43,30 +43,56 @@ The two panes sit side by side, and stack when the window is narrow. Take exact 
 | Almost full: bar, note | `#c74600`, `#a83a00` |
 | Folder bar | `#257de0` |
 
-## Open decisions
+## Decisions
 
-The owner decides:
+- **Operating system:** Windows 10 and 11. Chosen by the owner.
+- **Tech stack:** Tauri 2. Rust lists and scans the disks; the screen is plain HTML, CSS and JavaScript in `ui/`, with no framework or bundler.
 
-- **Operating system.** Asked, not answered yet. It affects disk detection, permissions, window style and which folders appear.
+The mock uses fixed sample data. The app settles what it leaves open like this:
 
-Decide after that:
-
-- **Tech stack.** It should suit the operating system, and be able to list disks and scan large folder trees without freezing the window.
-
-## Not covered by the mock
-
-The mock uses fixed sample data, so these need an answer during implementation. The suggestions are starting points, not owner requirements.
-
-| Question | Suggestion |
+| Question | v1 |
 | --- | --- |
-| What shows while a disk is being scanned? | Show disk fullness at once, and fill in folder sizes as they arrive. |
-| How does the user refresh the numbers? | Scan on open, with one small refresh control. |
-| What about folders the app can't read? | Skip them, keep scanning, and say that some space couldn't be read. |
-| Folder sizes won't add up to the disk's used space. | Take disk fullness from the operating system, never from adding up folders. |
-| How are links and hard links counted? | Don't follow symbolic links or cross into other disks. Count hard-linked files once. |
-| Which size counts for a file? | Space used on disk, not the file's length. |
-| Where do sizes for a disconnected disk come from? | Save the last scan locally, with its date. |
-| What if a folder holds thousands of items? | Show the largest and group the rest in one row. |
+| Which disks are listed? | Fixed and removable volumes with a drive letter and a disk in them. No network or optical drives. |
+| What is a disk called? | As in File Explorer: `OS (C:)`, or `Local Disk (C:)` when it has no label. |
+| Which units? | As in File Explorer: 1 GB is 1024³ bytes. |
+| What shows while a disk is being scanned? | Disk fullness at once; folder sizes fill in as they arrive. |
+| How does the user refresh the numbers? | Every connected disk is scanned on open. One small Refresh button rescans the selected disk, and the old numbers stay until the new ones are complete. |
+| What about folders the app can't read? | The app never asks for administrator rights. It skips them, keeps scanning, and says that some space couldn't be read. |
+| Folder sizes won't add up to the disk's used space. | Disk fullness and the total at the top level come from Windows, never from adding up folders. |
+| How are links counted? | Symbolic links, junctions and mount points are not followed. Hard-linked files count once. |
+| Which size counts for a file? | Space used on disk, not length. Cloud-only files (OneDrive) count as what they use locally, and are never downloaded. |
+| Where do sizes for a disconnected disk come from? | The last completed scan, saved with its date in `%LOCALAPPDATA%\DiskViewer`. |
+| What if a folder holds thousands of items? | The 100 largest get a row; one last row groups the rest. |
+
+## Screen and engine
+
+The screen calls three Tauri commands and gets no events. It polls while a scan runs. All sizes are bytes, all times are Unix milliseconds. The engine starts the scans on launch by itself.
+
+```ts
+list_disks(): Disk[]            // connected first, by drive letter; the system disk leads
+open_folder({ disk: string, path: string[] }): Folder   // [] is the top level
+start_scan({ disk: string }): void                      // no effect if already scanning
+
+type Disk = {
+  id: string            // stable across launches and drive letter changes
+  name: string
+  connected: boolean
+  scanning: boolean
+  total: number
+  free: number
+  lastSeen: number | null   // set when not connected
+}
+type Folder = {
+  items: { name: string, size: number, folder: boolean }[]  // largest first, at most 100
+  rest: { count: number, size: number } | null              // everything past those
+  total: number         // used at this level; at the top level, what Windows reports
+  unread: number        // folders at or below this level that couldn't be read
+  missing: number       // top level only, once scanned: used space the scan couldn't account for; else 0
+  complete: boolean     // false while these numbers are still growing
+}
+```
+
+`open_folder` rejects with a string when the disk or path is unknown, for example after a rescan. The screen then goes up one level. Paths are looked up in the scan result, never on the disk.
 
 ## Done when
 
