@@ -22,12 +22,13 @@ Needs Rust (stable, MSVC), WebView2 and Node (only for the Tauri CLI through `np
 From the repo root:
 
 - Run: `npx @tauri-apps/cli@2 dev`
-- Build the installer: `npx @tauri-apps/cli@2 build` (output in `src-tauri/target/release/bundle/nsis/`)
+- Build the installer, which also holds `disk-viewer-cli.exe`: `npx @tauri-apps/cli@2 build` (output in `src-tauri/target/release/bundle/nsis/`)
 - Test the screen's formatting: `node --test ui-tests/format.test.mjs`
 - See every screen state with invented data: `python -m http.server 8000`, then open `/design/preview.html?state=main` (states are listed in `design/preview.js`)
 
 From `src-tauri/`:
 
+- Run the command line: `cargo run --bin disk-viewer-cli -- folder C:\`
 - Test: `cargo test`
 - Lint: `cargo clippy --all-targets -- -D warnings`
 - Format check: `cargo fmt --check`
@@ -38,6 +39,12 @@ From `src-tauri/`:
 | File | Holds |
 | --- | --- |
 | `main.rs` | Tauri setup and the three commands |
+| `lib.rs` | What the app and the command line share, and the data folder |
+| `bin/disk-viewer-cli.rs` | Entry point of the command line |
+| `headless/cli.rs` | Its arguments and output |
+| `headless/mcp.rs` | The MCP server |
+| `headless/query.rs` | The answers of `disks` and `folder`, for both |
+| `headless/location.rs` | Reading a typed path |
 | `engine.rs` | Known disks: when to scan, publish, save and load |
 | `disks.rs` | Volumes Windows has right now |
 | `listing.rs` | Reading one directory |
