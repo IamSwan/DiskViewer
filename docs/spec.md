@@ -55,8 +55,8 @@ The mock uses fixed sample data. The app settles what it leaves open like this:
 | Which disks are listed? | Fixed and removable volumes with a drive letter and a disk in them. No network or optical drives. |
 | What is a disk called? | As in File Explorer: `OS (C:)`, or `Local Disk (C:)` when it has no label. |
 | Which units? | As in File Explorer: 1 GB is 1024³ bytes. |
-| What shows while a disk is being scanned? | Disk fullness at once; folder sizes fill in as they arrive. |
-| How does the user refresh the numbers? | Every connected disk is scanned on open. One small Refresh button rescans the selected disk, and the old numbers stay until the new ones are complete. |
+| What shows while a disk is being scanned? | Disk fullness at once, with the folder sizes of the last saved scan until the new ones are complete. A disk that was never scanned fills in as sizes arrive. |
+| How does the user refresh the numbers? | Every connected disk is scanned on open. One small Refresh button rescans the selected disk. |
 | What about folders the app can't read? | The app never asks for administrator rights. It skips them, keeps scanning, and says that some space couldn't be read. |
 | Folder sizes won't add up to the disk's used space. | Disk fullness and the total at the top level come from Windows, never from adding up folders. |
 | How are links counted? | Symbolic links, junctions and mount points are not followed. Hard-linked files count once. |
@@ -93,6 +93,31 @@ type Folder = {
 ```
 
 `open_folder` rejects with a string when the disk or path is unknown, for example after a rescan. The screen then goes up one level. Paths are looked up in the scan result, never on the disk.
+
+## Command line and MCP
+
+The owner asked for a way to let an AI model fetch the same information without the window. `disk-viewer-cli.exe` is a console program installed next to the app. It uses the same engine and the same saved scans, and never starts WebView2. Like the app, it only reads disks.
+
+```
+disk-viewer-cli disks
+disk-viewer-cli folder <path> [--limit N] [--refresh]
+disk-viewer-cli mcp
+```
+
+- `disks` and `folder` print one JSON document to stdout and exit. Errors go to stderr with exit code 1, wrong usage with exit code 2.
+- `mcp` is an MCP server over stdio with two read-only tools: `list_disks` and `open_folder({ path, limit?, refresh? })`. They return the same JSON as the commands.
+
+```ts
+disks:  { name: string, path: string, connected: boolean, total: number, free: number,
+          scannedAt: number | null }[]   // date of the saved scan; path is "C:\\"
+folder: { path: string, scannedAt: number | null, ...Folder }   // Folder as above; null while a first scan runs
+```
+
+- `path` is a normal Windows path such as `C:\Users`, matched without regard to case. It is looked up in the scan, never on the disk. For a disk that isn't connected, use the `path` that `disks` gives.
+- `limit` is the number of rows, 20 by default and 100 at most. The others are added to `rest`.
+- A saved scan answers at once, whatever its age: `scannedAt` tells the model how old it is, and `refresh` scans the disk again first. A disk without a saved scan is scanned first.
+- The commands wait for a scan to end. An MCP call waits 20 seconds at most, then returns what is known with `complete: false` while the scan goes on; calling again without `refresh` gets the rest.
+- `disks` never starts a scan.
 
 ## Done when
 
