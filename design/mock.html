@@ -1,0 +1,152 @@
+<!doctype html>
+<!-- Visual reference for Disk Viewer. All disks, folders and sizes are invented. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disk Viewer mock</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
+<style>
+body { margin: 0; }
+button { border: 0; background: transparent; color: #14191c; font: inherit; text-align: left; cursor: pointer; }
+.app { min-height: 100vh; display: flex; flex-wrap: wrap; align-items: stretch; background: #ffffff; color: #14191c; font: 16px/1.4 'Hanken Grotesk', 'Helvetica Neue', Arial, sans-serif; }
+
+.disks { flex: 1 1 320px; box-sizing: border-box; padding: 28px 20px; background: #f1f4f5; display: flex; flex-direction: column; gap: 6px; }
+.disks h1 { margin: 0 0 10px; padding: 0 16px; font-size: 18px; font-weight: 700; }
+#disk-list { display: contents; }
+.disk { padding: 14px 16px 16px; border-radius: 8px; }
+.disk[aria-pressed="true"] { background: #ffffff; }
+.disk-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 18px; font-weight: 600; }
+.disk-pct { font-weight: 700; }
+.disk-track { display: block; height: 12px; margin: 8px 0; border-radius: 4px; background: #d3dade; overflow: hidden; }
+.disk-fill { display: block; height: 12px; background: #465057; }
+.disk-note { display: block; font-size: 14px; color: #465057; }
+.disk.tight .disk-fill { background: #c74600; }
+.disk.tight .disk-note { color: #a83a00; }
+
+.contents { flex: 999 1 480px; min-width: 0; box-sizing: border-box; padding: 24px 40px 40px; display: flex; flex-direction: column; }
+.contents-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; margin-bottom: 10px; }
+#path { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin-left: -6px; }
+.sep { color: #6a757c; font-size: 22px; }
+.crumb { min-height: 44px; padding: 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; color: #5a656b; }
+.crumb:last-child { color: #14191c; }
+#total { color: #465057; }
+#rows { display: contents; }
+.row { min-height: 68px; padding: 10px 0; border-top: 1px solid #d3dade; display: flex; flex-direction: column; justify-content: center; gap: 7px; }
+.row:disabled { cursor: default; }
+.row-head { align-self: stretch; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.row-size { margin-left: auto; font-variant-numeric: tabular-nums; }
+.row-track { align-self: stretch; display: block; height: 10px; }
+.row-bar { display: block; height: 10px; border-radius: 0 4px 4px 0; background: #257de0; }
+</style>
+</head>
+<body>
+<div class="app">
+<section class="disks" aria-label="Disks">
+<h1>Disks</h1>
+<div id="disk-list"></div>
+</section>
+<main class="contents">
+<div class="contents-head">
+<nav id="path" aria-label="Folder path"></nav>
+<span id="total"></span>
+</div>
+<div id="rows"></div>
+</main>
+</div>
+<script>
+// Sample data. A folder is [name, GB] or [name, [children]].
+const DISKS = [
+  { name: 'System', cap: 1000, tree: [
+    ['Home', [
+      ['Downloads', [['Screen recordings', 71], ['Installers', 43], ['Zip archives', 34]]],
+      ['Pictures', [['Photo library', 96], ['Screenshots', 12]]],
+      ['Documents', 38], ['Desktop', 17]]],
+    ['Developer', [['Docker images', 124], ['Repositories', 61], ['Package caches', 47]]],
+    ['Applications', [['Games', 104], ['Creative apps', 46], ['Other apps', 29]]],
+    ['App data', [['Caches', 58], ['Mail', 27], ['Messages', 22]]],
+    ['Operating system', 74]] },
+  { name: 'Projects', cap: 2000, tree: [
+    ['Video', [['Raw footage', 558], ['Proxies', 121], ['Renders', 94]]],
+    ['Audio', [['Sessions', 132], ['Sample libraries', 118]]],
+    ['3D', [['Scenes', 87], ['Simulation cache', 66]]],
+    ['Design files', 58]] },
+  { name: 'Archive', cap: 4000, tree: [
+    ['Photos', [['2021 to 2025', 517], ['2016 to 2020', 384], ['2026', 203]]],
+    ['Backups', [['Computer backups', 812], ['Phone backups', 146]]],
+    ['Finished projects', [['Films', 468], ['Client work', 171]]],
+    ['Films and series', 296]] },
+  { name: 'Travel', cap: 500, offline: 'Not connected, last seen 12 days ago', tree: [
+    ['Camera imports', [['Card copies', 118], ['Selects', 26]]],
+    ['Offline films', 74], ['Work copy', 41]] }
+];
+const ALMOST_FULL = 0.9;
+const sum = (v) => (Array.isArray(v) ? v.reduce((t, k) => t + sum(k[1]), 0) : v);
+const size = (gb) => (gb >= 1000 ? +(gb / 1000).toFixed(2) + ' TB' : gb + ' GB');
+
+const CHEVRON = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4" fill="none" stroke="#6a757c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+const $ = (id) => document.getElementById(id);
+let path = ['System'];
+
+function button(className, html, onClick) {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = className;
+  el.innerHTML = html;
+  el.onclick = onClick;
+  return el;
+}
+
+// Redrawing replaces the clicked button, so move keyboard focus to a sensible place.
+function go(next, focusTarget) {
+  path = next;
+  render();
+  document.querySelector(focusTarget).focus();
+}
+
+function render() {
+  const disk = DISKS.find((d) => d.name === path[0]);
+  const inside = path.slice(1).reduce((kids, name) => kids.find((k) => k[0] === name)[1], disk.tree);
+  const items = inside.map(([name, v]) => ({ name, gb: sum(v), folder: Array.isArray(v) })).sort((a, b) => b.gb - a.gb);
+
+  $('disk-list').replaceChildren(...DISKS.map((d) => {
+    const used = sum(d.tree);
+    const tight = used / d.cap >= ALMOST_FULL;
+    const pct = Math.round((used / d.cap) * 100) + '%';
+    const free = size(d.cap - used) + ' free of ' + size(d.cap);
+    const note = d.offline ?? (tight ? 'Almost full, ' + free : free);
+    const el = button('disk' + (tight ? ' tight' : ''),
+      `<span class="disk-head"><span>${d.name}</span><span class="disk-pct">${pct}</span></span>
+       <span class="disk-track"><span class="disk-fill" style="width: ${pct}"></span></span>
+       <span class="disk-note">${note}</span>`,
+      () => go([d.name], '.disk[aria-pressed="true"]'));
+    el.setAttribute('aria-pressed', d === disk);
+    return el;
+  }));
+
+  $('path').replaceChildren(...path.flatMap((name, k) => {
+    const crumb = button('crumb', name, () => go(path.slice(0, k + 1), '.crumb:last-child'));
+    if (k === 0) return [crumb];
+    const sep = document.createElement('span');
+    sep.className = 'sep';
+    sep.setAttribute('aria-hidden', 'true');
+    sep.textContent = '/';
+    return [sep, crumb];
+  }));
+
+  $('total').textContent = size(sum(inside)) + ' used';
+
+  $('rows').replaceChildren(...items.map((item) => {
+    const el = button('row',
+      `<span class="row-head"><span>${item.name}</span>${item.folder ? CHEVRON : ''}<span class="row-size">${size(item.gb)}</span></span>
+       <span class="row-track"><span class="row-bar" style="width: ${(item.gb / items[0].gb) * 100}%"></span></span>`,
+      () => go([...path, item.name], '.crumb:last-child'));
+    el.disabled = !item.folder;
+    return el;
+  }));
+}
+
+render();
+</script>
+</body>
+</html>
