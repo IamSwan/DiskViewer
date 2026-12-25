@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Disk Viewer</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<section class="disks" aria-labelledby="disks-title">
+  <h1 id="disks-title">Disks</h1>
+  <div id="disk-list"></div>
+</section>
+<main class="contents">
+  <div class="contents-head">
+    <nav id="path" aria-label="Folder path"></nav>
+    <div class="meta">
+      <button type="button" id="refresh" hidden>Refresh</button>
+      <span id="total"></span>
+    </div>
+  </div>
+  <div class="scan-line" aria-hidden="true"></div>
+  <ul id="rows"></ul>
+  <p id="note" hidden></p>
+</main>
+<template id="chevron"><svg class="chevron" aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4"/></svg></template>
+</body>
+</html>
