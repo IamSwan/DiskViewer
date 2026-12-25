@@ -1,20 +1,44 @@
 # Agent instructions
 
-Disk Viewer shows how full each disk is and what is taking the storage. No app code exists yet.
+Disk Viewer shows how full each disk is and what is taking the storage. It is a Tauri 2 app for Windows: the engine is Rust in `src-tauri/`, the screen is plain HTML, CSS and JavaScript in `ui/`.
 
 ## Before you write code
 
 1. Read `docs/spec.md`.
 2. Open `design/mock.html` in a browser and click through it. It is the visual reference.
-3. Settle the target operating system and tech stack, listed under "Open decisions" in the spec. Ask the owner about the operating system; don't assume one. Record both answers in the spec.
 
 ## Rules
 
 - Keep it barebones: one screen that answers "how full is each disk?" and "what is taking the storage?". History, growth comparisons, alerts, watched folders and a block map were in an earlier mock and were dropped on purpose. Don't add them back unless the owner asks.
-- The app only reads disks. It must not delete, move or change the user's files.
+- The app only reads disks. It must not delete, move or change the user's files. The only place it writes is `%LOCALAPPDATA%\DiskViewer` (plus what WebView2 keeps for itself).
 - `design/mock.html` is a reference, not app code. Its disks, folders and sizes are invented; never ship them as real data.
 - If the design changes, update the mock, `design/mock.png` and the spec together.
+- No package.json, bundler or Tauri plugins.
 
-## When you add the app
+## Run, test, build
 
-Put the install, run, test and lint commands in this file and in `README.md`, and add the stack's build output to `.gitignore`.
+Needs Rust (stable, MSVC), WebView2 and Node (only for the Tauri CLI through `npx`).
+
+From the repo root:
+
+- Run: `npx @tauri-apps/cli@2 dev`
+- Build the installer: `npx @tauri-apps/cli@2 build` (output in `src-tauri/target/release/bundle/nsis/`)
+
+From `src-tauri/`:
+
+- Test: `cargo test`
+- Lint: `cargo clippy --all-targets -- -D warnings`
+- Format check: `cargo fmt --check`
+- Measure on real disks (reads them only; run after changing the scan): `$env:DV_DRIVES = "CD"; cargo test --release real_disks -- --ignored --nocapture`
+
+## Engine layout (`src-tauri/src/`)
+
+| File | Holds |
+| --- | --- |
+| `main.rs` | Tauri setup and the three commands |
+| `engine.rs` | Known disks: when to scan, publish, save and load |
+| `disks.rs` | Volumes Windows has right now |
+| `listing.rs` | Reading one directory |
+| `scan.rs` | The worker pool and the live tree |
+| `tree.rs` | A scanned folder and the view sent to the screen |
+| `snapshot.rs` | The saved copy of a scan |
