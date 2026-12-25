@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 use std::io;
-use std::path::PathBuf;
+use std::num::NonZero;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -10,8 +11,22 @@ use std::thread;
 use crate::listing;
 use crate::tree::{self, Folder, Item, View};
 
-const WORKERS: usize = 4;
+/// Workers where seeks cost time, or may: more would mostly add seeks.
+const SEEKING_WORKERS: usize = 4;
+/// Most workers on solid state. Measured on 32 threads and NVMe, warm cache: C:
+/// took 23 s with 4, 13 s with 8 and 11 s with 16; 24 and 32 were no faster.
+/// Held to 4 or 8 processors, more workers than processors gained nothing.
+const MOST_WORKERS: usize = 16;
 const ROOT: usize = 0;
+
+/// How many directories of the volume at `root` to list at once.
+pub fn workers(root: &Path) -> usize {
+    if !listing::seeks_freely(root) {
+        return SEEKING_WORKERS;
+    }
+    let threads = thread::available_parallelism().map_or(SEEKING_WORKERS, NonZero::get);
+    threads.clamp(SEEKING_WORKERS, MOST_WORKERS)
+}
 
 /// A folder that is still being scanned.
 struct Node {
@@ -37,6 +52,7 @@ struct State {
 }
 
 pub struct Scan {
+    root: PathBuf,
     state: Mutex<State>,
     work: Condvar,
     /// File ids already counted, when hard links can be told apart.
@@ -66,10 +82,11 @@ impl Scan {
     pub fn new(root: PathBuf, unique_ids: bool) -> Self {
         let state = State {
             nodes: vec![Some(Node::new("".into(), ROOT))],
-            queue: vec![(ROOT, root)],
+            queue: vec![(ROOT, root.clone())],
             ..State::default()
         };
         Scan {
+            root,
             state: Mutex::new(state),
             work: Condvar::new(),
             seen: unique_ids.then(Mutex::default),
@@ -79,8 +96,13 @@ impl Scan {
 
     /// Blocks until the walk is over. Call once.
     pub fn run(&self) -> Arc<Folder> {
+        // Asked here and not in `new`: a sleeping disk can be slow to answer.
+        self.run_with(workers(&self.root))
+    }
+
+    fn run_with(&self, workers: usize) -> Arc<Folder> {
         thread::scope(|scope| {
-            for _ in 0..WORKERS {
+            for _ in 0..workers {
                 scope.spawn(|| self.work());
             }
         });
@@ -96,6 +118,8 @@ impl Scan {
     }
 
     fn work(&self) {
+        // Normal priority on purpose: below normal, a fully busy processor starved
+        // the workers while they held the lock, and `view` waited seconds for it.
         let mut buffer = listing::buffer();
         let mut state = self.state.lock().unwrap();
         while state.result.is_none() {
@@ -418,6 +442,54 @@ mod tests {
         let view = scan.view(&[]).unwrap();
         assert!(view.complete);
         assert_eq!(view.total, 40);
+    }
+
+    /// What `dir` holds, walked one entry at a time.
+    fn walk(dir: &Path) -> u64 {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                match entry.file_type().unwrap().is_dir() {
+                    true => walk(&entry.path()),
+                    false => entry.metadata().unwrap().len(),
+                }
+            })
+            .sum()
+    }
+
+    fn assert_matches(folder: &Folder, dir: &Path) {
+        assert_eq!(folder.size(), walk(dir), "{}", dir.display());
+        for item in &folder.items {
+            if let Some(sub) = &item.folder {
+                assert_matches(sub, &dir.join(&*item.name));
+            }
+        }
+    }
+
+    #[test]
+    fn many_workers_agree_with_a_plain_walk() {
+        let dir = TestDir::new();
+        // 3,000 folders, few of them with data, to keep the test quick.
+        for i in 0..3000 {
+            let folder = format!("{}/{}/{}", i / 300, i / 15 % 20, i % 15);
+            match i % 10 {
+                0 => dir.file(&format!("{folder}/data"), BLOCK),
+                _ => dir.folder(&folder),
+            }
+        }
+
+        let root = Scan::new(dir.path().to_owned(), true).run_with(32);
+
+        assert_eq!(root.size(), 300 * BLOCK);
+        assert_eq!(root.unread, 0);
+        assert_matches(&root, dir.path());
+    }
+
+    #[test]
+    fn a_path_that_is_no_volume_gets_few_workers() {
+        let dir = TestDir::new();
+        assert_eq!(workers(dir.path()), SEEKING_WORKERS);
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //!
 //! `$env:DV_DRIVES = "CD"; cargo test --release real_disks -- --ignored --nocapture`
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use crate::disks::{self, Volume};
 use crate::engine::Engine;
 use crate::test_dir::TestDir;
-use crate::{snapshot, tree::View};
+use crate::{scan, snapshot, tree::View};
 
 fn peak_mib() -> u64 {
     let mut counters = PROCESS_MEMORY_COUNTERS::default();
@@ -81,7 +81,7 @@ fn real_disks() {
         let file = snapshot::file(data.path(), id);
         let load = Instant::now();
         assert!(snapshot::load(&file).is_some());
-        println!("\n{name}");
+        println!("\n{name}, {} workers", scan::workers(Path::new(id)));
         println!(
             "  scan and save {:.1?}, snapshot {} KiB (loads in {:.0?})",
             ended[i].unwrap(),

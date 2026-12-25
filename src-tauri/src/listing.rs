@@ -15,6 +15,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY,
     FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
 };
+use windows_sys::Win32::System::IO::DeviceIoControl;
+use windows_sys::Win32::System::Ioctl::{
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+};
 
 /// Set in the tag of a reparse point that stands for another name: symlinks,
 /// junctions, mount points. Cloud (OneDrive) tags don't have it.
@@ -31,6 +36,41 @@ pub struct Entry {
 /// A buffer for `list`, reused from one directory to the next.
 pub fn buffer() -> Vec<u64> {
     vec![0; 64 * 1024 / 8]
+}
+
+/// Whether the volume says that jumping around it costs nothing, as on solid
+/// state. `false` if it has a seek penalty or doesn't say.
+pub fn seeks_freely(root: &Path) -> bool {
+    // Without its trailing backslash a volume path names the volume itself, which
+    // opens with no access rights at all, so without administrator rights.
+    let Some(volume) = root.to_str().map(|path| path.trim_end_matches('\\')) else {
+        return false;
+    };
+    let Ok(volume) = OpenOptions::new().access_mode(0).open(volume) else {
+        return false;
+    };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        ..Default::default()
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut length = 0;
+    // SAFETY: both buffers are locals of the sizes given.
+    let ok = unsafe {
+        DeviceIoControl(
+            volume.as_raw_handle(),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            (&raw const query).cast(),
+            size_of_val(&query) as u32,
+            (&raw mut answer).cast(),
+            size_of_val(&answer) as u32,
+            &mut length,
+            std::ptr::null_mut(),
+        )
+    };
+    let answered = length as usize > offset_of!(DEVICE_SEEK_PENALTY_DESCRIPTOR, IncursSeekPenalty);
+    ok != 0 && answered && !answer.IncursSeekPenalty
 }
 
 /// Calls `each` for every entry of `dir` that takes up space of its own. An error
