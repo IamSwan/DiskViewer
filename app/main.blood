@@ -1,0 +1,15 @@
+/// Disk Viewer: how full is each disk, and what is taking the storage.
+namespace diskviewer
+
+pub fn main() -> u8 {
+    provide { Dv, std.sys.Host, ui.WindowHost, buk.Host, buk.Frame } {
+        let engine = Dv.open()
+        defer Dv.close(engine)
+        let s = State {}
+        let opened = try {
+            buk.run(buk.Look { title: NAME, width: 1100.0, height: 720.0, dark: .Some(true) }, mut s, { mut _s, mut _k, mut _w => () },
+                { mut s, mut k, mut _w, mut c => turn(mut s, mut k, mut c, engine) }, draw, { mut s, mut k, move do, mut c => update(mut s, mut k, do, mut c) })?
+        } catch { std.sys.IoError { .. } => false }
+        if opened { 0 } else { 1 }
+    }
+}

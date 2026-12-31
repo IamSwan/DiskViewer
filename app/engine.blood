@@ -1,0 +1,85 @@
+/// The engine: a Rust library that reads the disks on threads of its own. None of these calls waits for a disk.
+namespace diskviewer
+
+extern service Dv {
+    priv fn open() -> u64 = "dv_open"
+    priv fn close(engine: u64) = "dv_close"
+    priv fn go(engine: u64, json: [u8]) = "dv_go"
+    priv fn scan(engine: u64) = "dv_scan"
+    priv fn explore(engine: u64) = "dv_explore"
+    priv fn poke(engine: u64) = "dv_poke"
+    priv fn version(engine: u64) -> u64 = "dv_version"
+    priv fn state(engine: u64, mut out: [u8]) -> u64 = "dv_state"
+}
+
+/// The state of the engine as it is now. What can't be read says so, instead of an old one that stays for good.
+fn read_state(engine: u64) -> Published needs { Dv } {
+    let version = Dv.version(engine)
+    let room = Vec.filled(65536, 0u8)
+    let len = Dv.state(engine, mut room[0..])
+    while len > room.len() {
+        // A little more, as it may grow in between.
+        room = Vec.filled(len + 4096, 0u8)
+        len = Dv.state(engine, mut room[0..])
+    }
+    try { published(room[0..len])? } catch { std.json.Bad { .. } => Published { version, ready: true, problem: .Some("The disks couldn’t be read.") } }
+}
+
+fn tell(engine: u64, ask: Ask) needs { Dv } {
+    match ask {
+        .Go(place) => Dv.go(engine, std.bytes.of_str(place_json(place))[0..])
+        .Scan => Dv.scan(engine)
+        .Explore => Dv.explore(engine)
+    }
+}
+
+priv fn day_of(t: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
+    let local = try { std.time.local(t)? } catch { std.sys.IoError { .. } => std.time.utc(t) }
+    std.time.days_from_civil(local.date)
+}
+
+/// How many calendar days ago each disk was seen, for those that are not there.
+fn days_away(disks: Vec<Disk>) -> Vec<Option<i64>> needs { std.sys.Clock } {
+    let out = Vec.new<Option<i64>>()
+    let today = day_of(std.sys.Clock.wall())
+    for d in disks {
+        out.push(if d.last_seen is .Some(ms) { .Some(std.num.max(0i64, today - day_of(std.time.Timestamp { ns: ms * 1000000 }))) } else { .None })
+    }
+    out
+}
+
+/// Milliseconds of the clock that never goes back.
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// How long after a wish the answer is looked for in short steps, and after how long the first one says that it takes a while.
+priv const EAGER_MS: u64 = 1000
+priv const SLOW_MS: u64 = 300
+
+/// Every turn of the loop: gives the wishes to the engine and looks for news. At rest this is once a second.
+fn turn(mut s: State, mut k: buk.Kit<Do>, mut c: ui.Cmds<buk.Msg<Do>>, engine: u64) needs { Dv, std.sys.Clock } {
+    let now = now_ms()
+    if s.opened == 0 { s.opened = now }
+    if k.came_to_front() {
+        Dv.poke(engine)
+        s.eager = now + EAGER_MS
+        // It may have been a day.
+        let days = days_away(s.now.disks)
+        if days != s.days { c.send(.App(.Days)); s.news_days = move days }
+    }
+    if s.asks.len() > 0 {
+        for i in 0..s.asks.len() { tell(engine, s.asks[i]) }
+        s.asks.clear()
+        s.eager = now + EAGER_MS
+    }
+    if Dv.version(engine) != s.version {
+        let news = read_state(engine)
+        s.version = news.version
+        s.news_days = days_away(news.disks)
+        s.news = .Some(move news)
+        c.send(.App(.News))
+    } else if s.unsorted && !k.aiming() { c.send(.App(.Sort)) }
+    if !s.now.ready && !s.slow && now >= s.opened + SLOW_MS { c.send(.App(.Slow)) }
+    // The engine did not go there: the next wish starts from what is shown.
+    if now >= s.eager { s.wish = .None }
+    k.turn_every = if now < s.eager || !s.now.ready { 15 } else if !s.busy() { 0 } else if k.shown { 100 } else { 500 }
+}

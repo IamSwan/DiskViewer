@@ -1,0 +1,5 @@
+/// The app and the parts of the vendored blood-ui-kit it is made of. The installer's window is not a member: the kit's
+/// installer\build.ps1 builds it in a copy of its own.
+Workspace {
+    members: ["app", "vendor/blood-ui-kit/kit", "vendor/blood-ui-kit/desktop"]
+}

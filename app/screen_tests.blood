@@ -1,0 +1,256 @@
+/// What the window does, with the invented engine of demo.blood.
+namespace diskviewer
+
+/// Where the window is, as "System/Home".
+priv fn here(x: buk.Studio<State, Do>) -> str {
+    let .Some(p) = x.s.now.place() else { return "" }
+    let all = p.disk.clone()
+    for name in p.path { all.push("/$name") }
+    all
+}
+
+priv fn row_of(x: buk.Studio<State, Do>, start: str) -> str {
+    for i in 0..x.s.items.len() { if x.s.items[i].name == start {
+        let .Some(f) = x.s.now.folder else { return "" }
+        return "$start, ${size(x.s.items[i].size)}, ${percent_of(x.s.items[i].size, f.total)}"
+    } }
+    ""
+}
+
+test "a click opens a folder, and the path and the keys lead back" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = world()
+        let x = open_studio(1100.0, 720.0, mut w)?
+        assert here(x) == "System" && x.there("920 GB") && x.there("used of 1 TB")
+        assert (x.find("What takes the space") ?? (ui.NO_KEY, ui.Rect.zero())).0 == list_id()
+        x.click_on(row_of(x, "Home"))
+        serve(mut x, mut w)
+        assert here(x) == "System/Home" && x.there("used in this folder") && x.s.row == ""
+        x.click_on(row_of(x, "Pictures"))
+        serve(mut x, mut w)
+        assert here(x) == "System/Home/Pictures"
+        // Back: the current row is the folder one came from, and the keys are on the list.
+        x.key(.Backspace)
+        serve(mut x, mut w)
+        assert here(x) == "System/Home" && x.s.row == "Pictures" && x.w.focused() == list_id()
+        x.key(.Enter)
+        serve(mut x, mut w)
+        x.key(.Left, ui.Mods { opt: true })
+        x.key(.Left, ui.Mods { opt: true })
+        // Two of them before the answer go up two levels.
+        serve(mut x, mut w)
+        assert here(x) == "System" && x.s.row == "Home"
+        // At the top there is nothing above, and Esc does nothing.
+        x.key(.Backspace)
+        x.key(.Escape)
+        assert x.s.asks.len() == 0 && !x.w.quit
+        // The path, by the pointer.
+        x.key(.Enter)
+        serve(mut x, mut w)
+        x.click_on("System")
+        serve(mut x, mut w)
+        assert here(x) == "System" && x.s.row == "Home" && x.w.focused() == list_id()
+        x.close()
+    }
+}
+
+test "files and the rest open nothing" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = state_of("folder")
+        let x = open_studio(1100.0, 720.0, mut w)?
+        assert here(x) == "OS (C:)/Users/Sam"
+        x.click_on(row_of(x, "notes.txt"))
+        x.key(.Enter)
+        assert x.s.row == "notes.txt" && x.s.asks.len() == 0
+        x.key(.End)
+        x.key(.Enter)
+        assert x.s.row == REST_ROW && x.s.asks.len() == 0
+        assert x.there("3 folders couldn’t be read, so the real size may be larger.")
+        x.close()
+    }
+}
+
+test "the second click of a double click opens nothing" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = world()
+        let x = open_studio(1100.0, 720.0, mut w)?
+        let r = x.at(row_of(x, "Home"))
+        let (px, py) = (r.x + 100.0, r.y + 20.0)
+        x.click(px, py)
+        serve(mut x, mut w)
+        assert here(x) == "System/Home"
+        x.click(px, py)
+        assert x.s.asks.len() == 0 && x.w.focused() == list_id()
+        // A click of its own does.
+        x.rest(600)
+        x.click(px, py)
+        assert x.s.asks.len() == 1
+        x.close()
+    }
+}
+
+test "the disks are chosen by click and by arrows" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = world()
+        let x = open_studio(1100.0, 720.0, mut w)?
+        x.click(100.0, 180.0)
+        serve(mut x, mut w)
+        assert here(x) == "Projects"
+        x.key(.Down)
+        serve(mut x, mut w)
+        x.key(.Down)
+        serve(mut x, mut w)
+        assert here(x) == "Travel" && x.there("used of 512 GB when last seen")
+        // Not connected: nothing to press, and the tooltip says why.
+        x.click_on("Refresh")
+        x.click_on("Open in Explorer")
+        assert x.s.asks.len() == 0
+        x.rest(700)
+        assert (x.k.tip ?? buk.Tip { text: "", x: 0.0, y: 0.0 }).text == "Connect this disk to open it in Explorer"
+        // From within a folder a click on its disk leads to the top.
+        x.click_on(row_of(x, "Camera imports"))
+        serve(mut x, mut w)
+        x.click(100.0, 336.0)
+        serve(mut x, mut w)
+        assert here(x) == "Travel"
+        // There already.
+        x.click(100.0, 336.0)
+        assert x.s.asks.len() == 0
+        x.close()
+    }
+}
+
+test "Refresh scans, and what went wrong is said once" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = world()
+        let x = open_studio(1100.0, 720.0, mut w)?
+        x.click_on("Refresh")
+        assert x.s.asks == [Ask.Scan]
+        serve(mut x, mut w)
+        assert x.there("Scanning") && !x.there("Refresh") && x.s.busy()
+        x.click_on("Scanning")
+        assert x.s.asks.len() == 0
+        x.click_on("Open in Explorer")
+        serve(mut x, mut w)
+        assert x.there("This folder is no longer there.")
+        x.rest(9000)
+        x.rest(600)
+        serve(mut x, mut w)
+        assert !x.there("This folder is no longer there.")
+        x.close()
+    }
+}
+
+test "rows wait for the pointer before they are sorted again" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = state_of("scanning")
+        let x = open_studio(1100.0, 720.0, mut w)?
+        let before = [one.name.clone() for one in x.s.items]
+        x.point(700.0, 340.0)
+        w.disks[0].first = 1.0
+        serve(mut x, mut w)
+        assert [one.name.clone() for one in x.s.items] == before && x.s.unsorted && x.s.busy()
+        x.rest(1200)
+        assert !x.k.aiming()
+        x.k.late.with { mut l => l.push(.Sort) }
+        x.rest(60)
+        assert !x.s.unsorted && x.s.items[1].name == "Developer"
+        // With the pointer at rest they are sorted at once.
+        w.disks[0].first = 0.55
+        serve(mut x, mut w)
+        assert [one.name.clone() for one in x.s.items] == before
+        x.close()
+    }
+}
+
+test "another folder begins at the top, a new size moves nothing" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = state_of("many")
+        let x = open_studio(1100.0, 720.0, mut w)?
+        let list = "What takes the space"
+        x.wheel(700.0, 500.0, 900.0)
+        assert x.down_in(list) == 900.0
+        serve(mut x, mut w)
+        assert x.down_in(list) == 900.0
+        x.click(700.0, 500.0)
+        serve(mut x, mut w)
+        assert x.s.now.path.len() == 1 && x.down_in(list) == 0.0
+        // Back at a row further down than one sees from the top: it is in view.
+        let name = x.s.now.path[0].clone()
+        x.key(.Backspace)
+        serve(mut x, mut w)
+        assert x.s.row == name
+        let row = x.at(row_of(x, name))
+        let all = x.at(list)
+        assert row.y >= all.y - 1.0 && row.y + row.h <= all.y + all.h + 1.0
+        x.close()
+    }
+}
+
+test "a folder that is gone leads to the one above it" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = world()
+        w.path = ["Home", "Downloads"]
+        let x = open_studio(1100.0, 720.0, mut w)?
+        assert here(x) == "System/Home/Downloads"
+        if w.disks[0].top is .Some(top) {
+            // Without its first folder.
+            let less = top.clone()
+            less.kids = [less.kids[i].clone() for i in 1..less.kids.len()]
+            w.disks[0].top = .Some(move less)
+        }
+        serve(mut x, mut w)
+        assert here(x) == "System"
+        // A disk that left.
+        w.disks.clear()
+        serve(mut x, mut w)
+        assert x.there("No disks found")
+        x.close()
+    }
+}
+
+test "names that are cut have a tooltip, and are shown as they are" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = state_of("long")
+        let x = open_studio(900.0, 600.0, mut w)?
+        for (i, whole) in [(0u64, true), (3, false)] {
+            let r = x.at(row_of(x, x.s.items[i].name))
+            x.point(r.x + 80.0, r.y + 20.0)
+            x.rest(700)
+            assert (x.k.tip ?? buk.Tip { text: "", x: 0.0, y: 0.0 }).text == if whole { x.s.items[i].name.clone() } else { "" }
+        }
+        assert x.heard().contains("<b>not bold</b> &amp; so on, 3 GB")
+        x.close()
+    }
+}
+
+test "the keys go round everything" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let w = world()
+        w.path = ["Home"]
+        let x = open_studio(1100.0, 720.0, mut w)?
+        // The list of the folder has the focus first; from there the bar, the disks, the path and the two buttons.
+        assert x.w.focused() == list_id()
+        let seen = Vec.new<str>()
+        for _ in 0..9 {
+            x.key(.Tab)
+            seen.push(x.holder())
+        }
+        assert x.w.focused() != list_id() || seen.len() == 9
+        let all = std.text.join(seen, ";")
+        for name in ["Minimise", "Close", "Disks", "System", "Refresh", "Open in Explorer", "What takes the space"] { assert all.contains(name) }
+        x.close()
+    }
+}
+
+test "looking for disks is only said after a moment" {
+    provide { std.sys.Host, buk.Host, ui.WindowHost } {
+        let x = buk.Studio.open(900.0, 600.0, State {}, draw)?
+        x.rest(100)
+        assert !x.there("Looking for disks")
+        x.k.late.with { mut l => l.push(.Slow) }
+        x.rest(100)
+        assert x.there("Looking for disks")
+        x.close()
+    }
+}

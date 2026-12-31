@@ -1,0 +1,199 @@
+/// An engine with invented disks, for the pictures and the tests. Nothing here is in the app.
+namespace diskviewer
+
+const GB: f64 = 1073741824.0
+
+/// A folder or a file, in GB.
+struct Thing { name: str, gb: f64 = 0.0, folder: bool = false, kids: Vec<Thing> = [], rest: Option<Rest> = .None, unread: u64 = 0 }
+
+struct FakeDisk {
+    name: str
+    cap: f64
+    /// As long as it is none: what the things leave.
+    free: Option<f64> = .None
+    /// How many days ago it was there; none: it is.
+    away: Option<i64> = .None
+    /// None: it can't be read.
+    top: Option<Thing> = .None
+    /// How much of the first scan is done; 1: it has ended.
+    first: f64 = 1.0
+    scanning: bool = false
+}
+
+struct World { disks: Vec<FakeDisk> = [], disk: str = "", path: Vec<str> = [], version: u64 = 0, notice: Option<Notice> = .None }
+
+fn file(name: str, gb: f64) -> Thing { Thing { name: name.clone(), gb } }
+
+fn dir(name: str, move kids: Vec<Thing>) -> Thing { Thing { name: name.clone(), folder: true, kids: move kids } }
+
+/// Folders and files of a name and a size each, as most are.
+priv fn files(all: [(str, f64)]) -> Vec<Thing> { [file(one.0, one.1) for one in all] }
+
+fn sum(t: Thing) -> f64 {
+    if !t.folder { return t.gb }
+    let all: f64 = 0.0
+    for kid in t.kids { all += sum(kid) }
+    all
+}
+
+fn world() -> World {
+    let system: Vec<Thing> = [
+        dir("Home", [
+            dir("Downloads", files([("Screen recordings", 71.0), ("Installers", 43.0), ("Zip archives", 34.0)]))
+            dir("Pictures", files([("Photo library", 96.0), ("Screenshots", 12.0)]))
+            file("Documents", 38.0), file("Desktop", 17.0)
+        ])
+        dir("Developer", files([("Docker images", 124.0), ("Repositories", 61.0), ("Package caches", 47.0)]))
+        dir("Applications", files([("Games", 104.0), ("Creative apps", 46.0), ("Other apps", 29.0)]))
+        dir("App data", files([("Caches", 58.0), ("Mail", 27.0), ("Messages", 22.0)]))
+        file("Operating system", 74.0)
+    ]
+    let projects: Vec<Thing> = [
+        dir("Video", files([("Raw footage", 558.0), ("Proxies", 121.0), ("Renders", 94.0)]))
+        dir("Audio", files([("Sessions", 132.0), ("Sample libraries", 118.0)]))
+        dir("3D", files([("Scenes", 87.0), ("Simulation cache", 66.0)]))
+        file("Design files", 58.0)
+    ]
+    let archive: Vec<Thing> = [
+        dir("Photos", files([("2021 to 2025", 517.0), ("2016 to 2020", 384.0), ("2026", 203.0)]))
+        dir("Backups", files([("Computer backups", 812.0), ("Phone backups", 146.0)]))
+        dir("Finished projects", files([("Films", 468.0), ("Client work", 171.0)]))
+        file("Films and series", 296.0)
+    ]
+    let travel: Vec<Thing> = [
+        dir("Camera imports", files([("Card copies", 118.0), ("Selects", 26.0)]))
+        file("Offline films", 74.0), file("Work copy", 41.0)
+    ]
+    World { disk: "System", disks: [
+        FakeDisk { name: "System", cap: 1024.0, free: .Some(104.0), top: .Some(dir("", move system)) }
+        FakeDisk { name: "Projects", cap: 2048.0, top: .Some(dir("", move projects)) }
+        FakeDisk { name: "Archive", cap: 4096.0, top: .Some(dir("", move archive)) }
+        FakeDisk { name: "Travel", cap: 512.0, away: .Some(12), top: .Some(dir("", move travel)) }
+    ] }
+}
+
+const STATES: [str; 10] = ["main", "scanning", "folder", "offline", "empty", "long", "many", "nodisks", "unreadable", "first"]
+
+priv const LONG: str = "com.example.a-very-long-folder-name-that-keeps-going-and-going-and-going-and-going-and-going-until-the-end"
+
+fn state_of(name: str) -> World {
+    let w = world()
+    match name {
+        // A first scan of two disks.
+        "scanning" => for i in 0u64..2 {
+            w.disks[i].scanning = true
+            w.disks[i].first = 0.55
+        }
+        "folder" => {
+            let sam: Vec<Thing> = [
+                dir("Videos", files([("Holidays", 86.2)])), dir("Downloads", files([("Installers", 43.0)])), dir("AppData", files([("Local", 31.7)]))
+                dir("Documents", files([("Taxes", 12.9)])), file("disk-image-backup.vhdx", 9.31), file("notes.txt", 0.402)
+            ]
+            let home = dir("Sam", move sam)
+            home.rest = .Some(Rest { count: 1204, size: (22.8 * GB).to_u64() })
+            home.unread = 3
+            w.disks[0].name = "OS (C:)"
+            w.disks[0].top = .Some(w.disks[0].swapped(0, dir("Users", [move home])))
+            w.disk = "OS (C:)"
+            w.path = ["Users", "Sam"]
+        }
+        "offline" => { w.disk = "Travel" }
+        "empty" => {
+            w.disks.push(FakeDisk { name: "USB (E:)", cap: 58.0, free: .Some(58.0), top: .Some(dir("", [])) })
+            w.disk = "USB (E:)"
+        }
+        "long" => {
+            let inner = dir(LONG, files([("clip.mp4", 40.0)]))
+            let deep = ["Final (2)", "Final", "Deliverables", "Spring campaign", "Client work 2026", "Projects"]
+            let kids: Vec<Thing> = [move inner, file("$LONG.mp4", 12.0), file("<b>not bold</b> &amp; so on", 3.0), file("Hình ảnh gia đình", 2.0), file("写真 📷 фото", 1.0)]
+            for name in deep { kids = [dir(name, move kids)] }
+            w.disks[1].name = "Backup of the old office computer from 2019 (D:)"
+            w.disks[0].top = .Some(dir("", move kids))
+            w.path = ["Projects", "Client work 2026", "Spring campaign", "Deliverables", "Final", "Final (2)"]
+        }
+        // Eight disks and a full page of rows. The rest is larger than the largest of them.
+        "many" => {
+            for letter in ["F", "G", "H", "I"] { w.disks.push(FakeDisk { name: "Data ($letter:)", ..w.disks[1].clone() }) }
+            let top = dir("", [dir("Folder $i", files([("File", 6.0 / i.to_f64())])) for i in 1u64..101])
+            top.rest = .Some(Rest { count: 1, size: (9.0 * GB).to_u64() })
+            w.disks[0].top = .Some(move top)
+        }
+        "nodisks" => w.disks.clear()
+        "unreadable" => {
+            w.disks[0].top = .None
+            w.disks[3].top = .None
+        }
+        _ => ()
+    }
+    w
+}
+
+/// Its top level with another thing in this place.
+priv fn FakeDisk.swapped(d: FakeDisk, at: u64, move with: Thing) -> Thing {
+    let .Some(top) = d.top else { return move with }
+    let top = top.clone()
+    top.kids[at] = move with
+    top
+}
+
+/// What a scan has found of it: every file starts and grows at its own pace.
+priv fn found(t: Thing, done: f64) -> f64 {
+    if t.folder {
+        let all: f64 = 0.0
+        for kid in t.kids { all += found(kid, done) }
+        return all
+    }
+    if done >= 1.0 { return t.gb }
+    let seed = 7u64
+    for i in 0..t.name.len() { seed = (seed * 31 + t.name.byte(i).to_u64()) % 997 }
+    t.gb * std.num.clamp((done - seed.to_f64() / 997.0 * 0.5) / 0.5, 0.0, 1.0)
+}
+
+priv fn FakeDisk.free_gb(d: FakeDisk) -> f64 { d.free ?? (d.cap - if d.top is .Some(t) { sum(t) } else { 0.0 }) }
+
+/// The folder at the end of `path`.
+priv fn FakeDisk.at(d: FakeDisk, path: Vec<str>) -> Option<Thing> {
+    let .Some(top) = d.top else { return .None }
+    let at = top.clone()
+    for name in path {
+        let next: Option<Thing> = .None
+        for kid in at.kids { if kid.name == name && kid.folder { next = .Some(kid.clone()) } }
+        let .Some(to) = move next else { return .None }
+        at = move to
+    }
+    .Some(at)
+}
+
+priv fn folder_of(d: FakeDisk, t: Thing, top: bool) -> Folder {
+    let items = Vec.new<Item>()
+    for kid in t.kids {
+        let size = (found(kid, d.first) * GB).to_u64()
+        if size > 0 || d.first >= 1.0 { items.push(Item { name: kid.name.clone(), size, folder: kid.folder }) }
+    }
+    items.sort_by { a, b => b.size.cmp(a.size) }
+    let listed = if t.rest is .Some(r) { r.size } else { 0 }
+    for one in items { listed += one.size }
+    let used = if top { ((d.cap - d.free_gb()) * GB).to_u64() } else { listed }
+    let complete = d.first >= 1.0
+    Folder { items: move items, rest: t.rest, total: used, unread: t.unread, missing: if top && complete && used > listed { used - listed } else { 0 }, complete }
+}
+
+/// What the engine would publish now. As the engine does, it goes up from a folder that is gone.
+fn World.published(mut w: World) -> Published {
+    w.version += 1
+    if w.disks.len() == 0 { return Published { version: w.version, ready: true, problem: .Some("No disks found.") } }
+    let at = w.disks.find_index { d => d.name == w.disk } ?? 0
+    if w.disks[at].name != w.disk {
+        w.disk = w.disks[at].name.clone()
+        w.path.clear()
+    }
+    while w.path.len() > 0 && w.disks[at].at(w.path) is .None { w.path.truncate(w.path.len() - 1) }
+    let disks = [Disk {
+        id: d.name.clone(), name: d.name.clone(), connected: d.away is .None, scanning: d.scanning
+        total: (d.cap * GB).to_u64(), free: (d.free_gb() * GB).to_u64()
+    } for d in w.disks]
+    let folder: Option<Folder> = if w.disks[at].at(w.path) is .Some(t) { .Some(folder_of(w.disks[at], t, w.path.len() == 0)) } else { .None }
+    Published { version: w.version, ready: true, disks: move disks, disk: .Some(w.disk.clone()), path: w.path.clone(), folder: move folder, notice: w.notice.clone() }
+}
+
+fn World.away(w: World) -> Vec<Option<i64>> { [d.away for d in w.disks] }

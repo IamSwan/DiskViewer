@@ -1,0 +1,21 @@
+/// Disk Viewer: the window. The engine is the static library of `engine/`, which build.ps1 puts in native/lib.
+Package {
+    name: "diskviewer"
+    version: "2.0.0"
+    entry: "diskviewer.main"
+    windows: Windows { icon: "icon.ico", product: "Disk Viewer", description: "Disk Viewer" }
+    ffi: .Some { value: Ffi {
+        symbols: ["dv_*"]
+        windows: Link {
+            libs: ["disk_viewer", "kernel32", "ntdll", "userenv", "ws2_32", "dbghelp"]
+            lib_dirs: ["native/lib"]
+            // No console window behind the app.
+            ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
+        }
+    } }
+    deps: [
+        Dep { name: "buk", allow_ffi: true },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+}

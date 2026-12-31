@@ -1,0 +1,110 @@
+/// What the window says, and what it reads from the engine and writes to it.
+namespace diskviewer
+
+priv const TB: f64 = 1099511627776.0
+
+priv fn disk_of(total: u64, free: u64) -> Disk { Disk { id: "d", name: "Disk", total, free } }
+
+test "sizes have three significant digits and 1024-based units" {
+    for (bytes, text) in [
+        (0.0f64, "0 B"), (999.0, "999 B"), (1000.0, "0.97 KB"), (1340.0, "1.30 KB"), (23506.0, "22.9 KB"), (86.25 * GB, "86.2 GB")
+        (640.0 * GB, "640 GB"), (999.99 * GB, "999 GB"), (1000.0 * GB, "0.97 TB"), (1.8125 * TB, "1.81 TB"), (2.0 * TB, "2 TB")
+        (20.0 * TB, "20 TB"), (1500.0 * TB, "1500 TB"), (1.0625 * GB, "1.06 GB")
+    ] { assert size(bytes.to_u64()) == text }
+}
+
+test "the shown percentage decides whether a disk is almost full" {
+    for (total, free, percent, tight) in [(1000u64, 106u64, 89u64, false), (1000, 105, 90, true), (1000, 0, 100, true), (0, 0, 0, false), (10, 20, 0, false)] {
+        let d = disk_of(total, free)
+        assert d.percent() == percent && d.tight() == tight
+    }
+}
+
+/// A zone two hours east.
+layer TwoEast: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    // 15 June 2026, 00:30 there.
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1781476200000000000 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 { 7200 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "last seen counts calendar days" {
+    provide { TwoEast } {
+        let now: i64 = 1781476200000
+        let hour: i64 = 3600000
+        let disks = [Disk { last_seen: at, ..disk_of(1, 0) } for at in [
+            Option.Some(now - 25 * 60000), .Some(now - 35 * 60000), .Some(now - 11 * 24 * hour - 13 * hour), .Some(now + 8 * hour + 30 * 60000), .None
+        ]]
+        let days = days_away(disks)
+        for (i, text) in [
+            (0u64, "Not connected, last seen today"), (1, "Not connected, last seen yesterday"), (2, "Not connected, last seen 12 days ago")
+            (3, "Not connected, last seen today"), (4, "Not connected")
+        ] { assert last_seen(days[i]) == text }
+    }
+}
+
+test "disk note" {
+    let d = disk_of((2.0 * TB).to_u64(), (766.0 * GB).to_u64())
+    assert disk_note(d, .None) == "766 GB free of 2 TB"
+    d.free = (97.0 * GB).to_u64()
+    assert disk_note(d, .None) == "Almost full, 97 GB free of 2 TB"
+    d.connected = false
+    assert disk_note(d, .Some(0)) == "Not connected, last seen today"
+}
+
+test "grouped items and unread space" {
+    let gap = (38.0 * GB).to_u64()
+    assert rest_name(1) == "1 smaller item"
+    assert rest_name(1204) == "1,204 smaller items" && rest_name(1234567) == "1,234,567 smaller items"
+    assert unread_note(0, 0) == ""
+    assert unread_note(1, 0) == "1 folder couldn’t be read, so the real size may be larger."
+    assert unread_note(0, gap) == "38 GB isn’t shown here: Windows keeps some space for itself."
+    assert unread_note(14, gap) == "38 GB isn’t shown here: 14 folders couldn’t be read, and Windows keeps some space for itself."
+}
+
+test "shares of a disk make 100 together" {
+    assert percent_of(0, 100) == "0%" && percent_of(1, 1000) == "<1%" && percent_of(5, 1000) == "1%" && percent_of(9, 3) == "100%" && percent_of(5, 0) == "0%"
+    let d = disk_of(1000, 100)
+    assert others_of(d, 200) == 70 && others_of(d, 1) == 90 && others_of(d, 950) == 0
+}
+
+test "the state of the engine is read" {
+    let json = r#"{"version":7,"ready":true,"disks":[{"id":"a","name":"OS (C:)","connected":true,"scanning":false,"total":9007199254740993,"free":1,"lastSeen":null},{"id":"b","name":"\"Caf\u00e9\" \\ \ud83d\ude00","connected":false,"scanning":false,"total":2,"free":1,"lastSeen":1781476200000}],"disk":"a","path":["Users"],"folder":{"items":[{"name":"x","size":18014398509481985,"folder":true}],"rest":{"count":3,"size":4},"total":5,"unread":6,"missing":0,"complete":false},"problem":null,"notice":{"id":2,"text":"Gone."},"later":[1,{}]}"#
+    let p = published(std.bytes.of_str(json)[0..])?
+    // More than a float can count.
+    assert p.disks[0].total == 9007199254740993 && p.disks[0].last_seen is .None
+    assert p.disks[1].name == "\"Café\" \\ 😀" && p.disks[1].last_seen == .Some(1781476200000)
+    assert p.version == 7 && p.ready && p.place() == .Some(Place { disk: "a", path: ["Users"] }) && p.at() == .Some(0)
+    assert p.folder == .Some(Folder { items: [Item { name: "x", size: 18014398509481985, folder: true }], rest: .Some(Rest { count: 3, size: 4 }), total: 5, unread: 6, complete: false })
+    assert p.problem is .None && p.notice == .Some(Notice { id: 2, text: "Gone." })
+    // The first one has nothing yet, and what is broken fails.
+    let first = published(std.bytes.of_str(r#"{"version":1,"ready":false,"disks":[],"disk":null,"path":[],"folder":null,"problem":null,"notice":null}"#)[0..])?
+    assert first == Published { version: 1 }
+    let bad = try {
+        let _ = published(std.bytes.of_str("{\"version\":")[0..])?
+        false
+    } catch { std.json.Bad { .. } => true }
+    assert bad
+}
+
+test "names come back from JSON as they were" {
+    let p = Place { disk: "a\"b\\c", path: ["tab\there", "line\nend", "\u{1}\u{1f}\u{7f}", "Hình ảnh", "写真 📷", "\u{fffd}", "</b> 'x'", ""] }
+    let json = place_json(p)
+    assert json.starts_with("{\"disk\":\"a\\\"b\\\\c\",\"path\":[\"tab\\there\",\"line\\nend\",")
+    for i in 0..json.len() { assert json.byte(i) >= 32 }
+    assert std.json.decode<Place>(json)? == p
+    assert place_json(Place { disk: "x" }) == "{\"disk\":\"x\",\"path\":[]}"
+    // Half of a pair of surrogates.
+    assert std.json.decode<Place>("{\"disk\":\"\\ud800\",\"path\":[]}")?.disk == "\u{fffd}"
+}
+
+priv fn names(all: Vec<Item>) -> str { std.text.join([one.name.clone() for one in all], "") }
+priv fn items(all: str) -> Vec<Item> { [Item { name: all[i..i + 1].clone(), size: 100 - i } for i in 0..all.len()] }
+
+test "a steady order keeps the rows and puts new ones after them" {
+    assert names(steady(items("cab"), items("abc"))) == "abc"
+    assert names(steady(items("xcayb"), items("abc"))) == "abcxy"
+    assert names(steady(items("ca"), items("abc"))) == "ac"
+    assert names(steady(items("ba"), [])) == "ba" && names(steady([], items("ab"))) == ""
+}

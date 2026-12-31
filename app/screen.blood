@@ -1,0 +1,240 @@
+/// The one screen: the disks at the left, and at the right how full the open one is and what takes the space.
+namespace diskviewer
+
+const NAME: str = "Disk Viewer"
+
+/// The rows of the folder.
+const LIST: str = "items"
+priv const ROW: f32 = 44.0
+priv const DISK_ROW: f32 = 78.0
+/// Around the rows on their sheet.
+priv const SHEET_PAD: f32 = 8.0
+/// The fill of a row stands out this much beyond the words in it.
+priv const ROW_PAD: f32 = 12.0
+
+/// Where the list of the folder is in the window, to give it the focus.
+fn list_id() -> ui.Id {
+    let id = ui.key("buk")
+    for key in ["app", "main", "in", "centre", "both", "folder", "body", "sheet", LIST] { id = id.child(key) }
+    id
+}
+
+/// How many rows can be seen for sure from the top of the list.
+fn list_fits(k: buk.Kit<Do>) -> i64 { std.f32.floor(std.num.max(ROW, k.size.h - 340.0) / ROW).to_i64() }
+
+/// The widths of the two parts, and the space between them.
+@derive(Copy)
+struct Parts { disks: f32, gap: f32, folder: f32 }
+
+/// In a wide window both grow for a while; then they stay together in the middle, as a name and its size have to be read as one.
+fn parts(t: buk.Tokens) -> Parts {
+    let all = std.num.min(t.width - 2.0 * t.gutter, 1440.0)
+    let disks = std.f32.floor(std.num.clamp(all * 0.27, 262.0, 340.0))
+    let gap: f32 = if t.narrow { 28.0 } else { 44.0 }
+    Parts { disks, gap, folder: all - disks - gap }
+}
+
+fn draw(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    v.col("app", ui.Box { h: .Fill }) { mut v =>
+        buk.bar(k, mut v, buk.Bar { name: NAME }, [], { _ => .Nothing }) { mut _v => () }
+        if !s.now.ready { looking(s, k, mut v) }
+        else if s.now.at() is .Some(i) { both(s, k, mut v, i) }
+        else { no_disks(s, k, mut v) }
+    }
+}
+
+/// Before the first answer. It is only said when that takes a moment, or it would flash by.
+priv fn looking(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    buk.screen(k, mut v, "looking", buk.Screen { fades: false }) { mut v =>
+        v.col("centre", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: buk.BAR } }) { mut v =>
+            if s.slow {
+                v.row("line", ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+                    buk.spinner(k, mut v, "busy", buk.Spinner {})
+                    buk.soft(k, mut v, "text", "Looking for disks")
+                    v.describe_live_polite()
+                }
+            }
+        }
+    }
+}
+
+priv fn no_disks(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>) {
+    let (title, text) = problem_note(s.now.problem ?? "")
+    buk.screen(k, mut v, "none", buk.Screen {}) { mut v =>
+        v.col("centre", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: k.t.gutter, top: 0.0, right: k.t.gutter, bottom: buk.BAR + 36.0 } }) { mut v =>
+            buk.empty(k, mut v, "empty", buk.Empty { title, text })
+        }
+    }
+}
+
+priv fn both(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, at: u64) {
+    let p = parts(k.t)
+    buk.screen(k, mut v, "main", buk.Screen {}) { mut v =>
+        v.key(.Backspace, ui.Mods {}, .App(.Up))
+        v.key(.Left, ui.Mods { opt: true }, .App(.Up))
+        v.row("centre", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            // The words of the disks, not the fill of their rows, begin at the edge.
+            v.row("both", ui.Box { w: .Fixed { pt: p.disks + p.gap + p.folder + ROW_PAD }, h: .Fill, gap: p.gap, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+                v.col("disks", ui.Box { w: .Fixed { pt: p.disks + ROW_PAD }, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { mut v => disks_part(s, k, mut v, at) }
+                v.col("folder", ui.Box { w: .Fixed { pt: p.folder }, h: .Fill, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: if k.t.low { 20.0 } else { 24.0 } } }) { mut v => folder_part(s, k, mut v, s.now.disks[at], p.folder) }
+            }
+            // The rows of the disks stand out at the left, so the middle is this much further right.
+            v.spacer("edge", .Fixed { pt: ROW_PAD }, .Fixed { pt: 1.0 })
+        }
+    }
+}
+
+// ---- The disks ----
+
+priv fn disks_part(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, at: u64) {
+    let all = s.now.disks
+    buk.list(k, mut v, "disks", buk.List { name: "Disks", count: all.len(), row_height: DISK_ROW, current: at.to_i64() }, { _ => false }, { i, _ => .Disk { i } }, { i =>
+        let d = all[i.to_u64()]
+        buk.ListRow { name: "${d.name}, ${d.percent()}% used. ${disk_note(d, s.away(i.to_u64()))}${if d.scanning { ". Scanning" } else { "" }}" }
+    }) { move look, mut v => disk_row(k, mut v, all[look.index.to_u64()], s.away(look.index.to_u64())) }
+}
+
+fn State.away(s: State, i: u64) -> Option<i64> { if i < s.days.len() { s.days[i] } else { .None } }
+
+priv fn disk_row(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, d: Disk, days: Option<i64>) {
+    // Quieter, but as easy to read: only its bar is dimmed.
+    let ink = if d.connected { k.t.ink } else { k.t.soft }
+    let tight = d.tight()
+    v.col("mark", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 52.0 }, align: .Center, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        if d.scanning {
+            v.col("busy", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: 1.0, right: 0.0, bottom: 0.0 } }) { mut v => buk.spinner(k, mut v, "spinner", buk.Spinner {}) }
+        } else { buk.icon(mut v, "icon", if d.connected { .Drive } else { .DriveOff }, 18.0, ink) }
+    }
+    v.col("words", ui.Box { gap: 7.0 }) { mut v =>
+        v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            buk.words_cut(mut v, "name", d.name, .Strong, buk.TEXT_BODY, ink)
+            buk.words(mut v, "used", "${d.percent()}%", .Text, buk.TEXT_LABEL, if tight { ink } else { k.t.soft })
+        }
+        let dim = v.style(ui.Style { opacity: if d.connected { 1.0 } else { k.t.dim(0.6) } })
+        v.col("bar", ui.Box { style: dim }) { mut v =>
+            buk.meter(k, mut v, "bar", buk.Meter { thin: true, parts: [buk.Part { share: share(d.used(), d.total).to_f32(), tone: if tight { .Ink } else { .Soft } }] })
+        }
+        v.row("note", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            let alert = tight && d.connected
+            if alert { buk.icon(mut v, "icon", .Alert, 14.0, k.t.ink) }
+            buk.words_cut(mut v, "text", disk_note(d, days), .Text, buk.TEXT_LABEL, if alert { k.t.ink } else { k.t.soft })
+        }
+    }
+}
+
+// ---- The open folder ----
+
+priv fn folder_part(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, d: Disk, wide: f32) {
+    let top = s.now.path.len() == 0
+    let total = if s.now.folder is .Some(f) { f.total } else { d.used() }
+    let way: Vec<buk.Crumb> = [buk.Crumb { text: d.name.clone(), icon: if d.connected { .Drive } else { .DriveOff } }]
+    for name in s.now.path { way.push(buk.Crumb { text: name.clone() }) }
+    if s.rows() == 0 { k.start_here(v) }
+    buk.crumbs(k, mut v, "way", buk.Crumbs { name: "Folder path" }, way[0..], { i => .Step { i } })
+    v.spacer("under-way", .Fixed { pt: 1.0 }, .Fixed { pt: if k.t.low { 6.0 } else { 10.0 } })
+    total_part(k, mut v, d, total, top)
+    v.spacer("under-total", .Fixed { pt: 1.0 }, .Fixed { pt: if k.t.low { 14.0 } else { 20.0 } })
+    disk_meter(k, mut v, d, total, top)
+    v.spacer("under-meter", .Fixed { pt: 1.0 }, .Fixed { pt: if k.t.low { 14.0 } else { 20.0 } })
+    if s.rows() == 0 {
+        let (title, text) = nothing_note(d, s.now.folder, top)
+        buk.empty(k, mut v, "empty", buk.Empty { title, text })
+    } else { items_part(s, k, mut v, total, wide) }
+}
+
+/// The number of the screen, what it is, and what one can do here.
+priv fn total_part(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, d: Disk, total: u64, top: bool) {
+    let high = std.f32.floor(k.t.text_h1 * 1.12 + 0.5)
+    v.row("total", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+        v.col("words", ui.Box {}) { mut v =>
+            v.row("amount", ui.Box { h: .Fixed { pt: high }, align: .Center }) { mut v => buk.h1(k, mut v, "text", size(total)) }
+            v.row("of", ui.Box { h: .Fixed { pt: 26.0 }, align: .End }) { mut v => buk.words_cut(mut v, "text", total_note(d, top), .Text, buk.TEXT_SUB, k.t.soft) }
+        }
+        v.row("actions", ui.Box { w: .Hug, gap: buk.GAP, align: .Center }) { mut v =>
+            // The first one, so that the other stays in its place when the word changes.
+            buk.button(k, mut v, "refresh", buk.Button {
+                text: if d.scanning { "Scanning" } else { "Refresh" }, icon: .Refresh, small: k.t.narrow, disabled: d.scanning || !d.connected
+                tip: if d.connected { "" } else { "Connect this disk to scan it again" }
+            }, .Scan)
+            buk.button(k, mut v, "explorer", buk.Button {
+                text: "Open in Explorer", icon: .LinkOut, small: k.t.narrow, disabled: !d.connected
+                tip: if d.connected { "" } else { "Connect this disk to open it in Explorer" }
+            }, .Explore)
+        }
+    }
+}
+
+priv fn disk_meter(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, d: Disk, total: u64, top: bool) {
+    let here = std.num.min(total, d.used())
+    let all: Vec<buk.Part> = if top { [buk.Part { share: share(d.used(), d.total).to_f32(), name: "Used", text: "${d.percent()}%" }] } else {
+        [
+            buk.Part { share: share(here, d.total).to_f32(), name: "This folder", text: percent_of(total, d.total) }
+            buk.Part { share: share(d.used() - here, d.total).to_f32(), name: "Other used space", text: "${others_of(d, total)}%", tone: .Soft }
+        ]
+    }
+    buk.meter(k, mut v, "meter", buk.Meter { name: d.name.clone(), legend: true, rest: "Free", rest_text: "${100 - d.percent()}%", parts: move all })
+}
+
+/// The columns of a row beside its name.
+priv const SHARE: f32 = 36.0
+priv const SIZE: f32 = 66.0
+priv const CHEVRON: f32 = 16.0
+
+priv fn bar_width(wide: f32) -> f32 { std.f32.floor(std.num.clamp(wide * 0.24, 112.0, 260.0)) }
+
+priv fn items_part(s: State, k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, total: u64, wide: f32) {
+    let .Some(f) = s.now.folder else { return }
+    let bar = bar_width(wide)
+    // What the bar of the list, the padding and the other columns leave.
+    let room = wide - 2.0 * SHEET_PAD - 2.0 * ROW_PAD - 14.0 - 18.0 - bar - SHARE - SIZE - CHEVRON - 5.0 * 12.0
+    let tips = Vec.new<str>()
+    for one in s.items { tips.push(if is_cut(mut v, one.name, room) { one.name.clone() } else { "" }) }
+    let largest = if f.items.len() > 0 { f.items[0].size } else { 0 }
+    let count = s.rows()
+    let note = if f.complete { unread_note(f.unread, f.missing) } else { "" }
+    v.col("body", ui.Box { h: .Fill }) { mut v =>
+        let sheet = v.style(ui.Style { bg: .Some(k.t.sheet), radius: buk.RADIUS_SHEET })
+        v.col("sheet", ui.Box { h: .Fill, max_h: count.to_f32() * ROW + 2.0 * SHEET_PAD, pad: ui.Insets.all(SHEET_PAD), style: sheet }) { mut v =>
+            k.start_here(v)
+            buk.list(k, mut v, LIST, buk.List { name: "What takes the space", on: .Sheet, count, row_height: ROW, current: s.row_at() }, { _ => false },
+                { i, pressed => .Item { i, pressed } }, { i => item_said(s, f, i.to_u64(), total, tips) }) { move look, mut v =>
+                let i = look.index.to_u64()
+                if i < s.items.len() { item_row(k, mut v, s.items[i].name, if s.items[i].folder { .Folder } else { .File }, s.items[i].size, largest, total, bar) }
+                else if f.rest is .Some(r) { item_row(k, mut v, rest_name(r.count), .Layers, r.size, largest, total, bar) }
+            }
+        }
+        if note != "" {
+            v.row("note", ui.Box { gap: 8.0, align: .Start, pad: ui.Insets { left: SHEET_PAD + ROW_PAD, top: 14.0, right: SHEET_PAD + ROW_PAD, bottom: 0.0 } }) { mut v =>
+                buk.icon(mut v, "icon", .Info, 16.0, k.t.soft)
+                buk.words_wrap(mut v, "text", note, .Text, buk.TEXT_LABEL, k.t.soft)
+            }
+        }
+    }
+}
+
+priv fn is_cut(mut v: ui.View<buk.Msg<Do>>, name: str, room: f32) -> bool {
+    // No letter is wider than this, so short names need no measure.
+    if name.len().to_f32() * 16.0 <= room { return false }
+    v.measure_text(name, buk.font(.Strong, buk.TEXT_BODY)) > room
+}
+
+priv fn item_said(s: State, f: Folder, i: u64, total: u64, tips: Vec<str>) -> buk.ListRow {
+    if i < s.items.len() {
+        let one = s.items[i]
+        return buk.ListRow { name: "${one.name}, ${size(one.size)}, ${percent_of(one.size, total)}", tip: tips[i].clone() }
+    }
+    if f.rest is .Some(r) { return buk.ListRow { name: "${rest_name(r.count)}, ${size(r.size)}, ${percent_of(r.size, total)}" } }
+    buk.ListRow {}
+}
+
+priv fn item_row(k: buk.Kit<Do>, mut v: ui.View<buk.Msg<Do>>, name: str, icon: buk.Icon, bytes: u64, largest: u64, total: u64, bar: f32) {
+    let folder = icon is .Folder
+    buk.icon(mut v, "icon", icon, 18.0, k.t.soft)
+    buk.words_cut(mut v, "name", name, .Strong, buk.TEXT_BODY, if icon is .Layers { k.t.soft } else { k.t.ink })
+    v.col("bar", ui.Box { w: .Fixed { pt: bar } }) { mut v =>
+        buk.meter(k, mut v, "bar", buk.Meter { thin: true, parts: [buk.Part { share: share(bytes, largest).to_f32(), tone: .Soft }] })
+    }
+    buk.words_right(mut v, "share", percent_of(bytes, total), .Text, buk.TEXT_LABEL, k.t.soft, SHARE)
+    buk.words_right(mut v, "size", size(bytes), .Strong, buk.TEXT_BODY, k.t.ink, SIZE)
+    if folder { buk.icon(mut v, "open", .ChevronRight, CHEVRON, k.t.soft) } else { v.spacer("open", .Fixed { pt: CHEVRON }, .Fixed { pt: 1.0 }) }
+}

@@ -1,0 +1,108 @@
+/// Sizes, shares and sentences, as people read them.
+namespace diskviewer
+
+priv const UNITS: [str; 5] = ["B", "KB", "MB", "GB", "TB"]
+
+/// File Explorer cuts extra digits instead of rounding, and moves to the next unit at 1,000.
+fn size(bytes: u64) -> str {
+    let n = bytes.to_f64()
+    let unit = 0u64
+    while n >= 1000.0 && unit < 4 {
+        n /= 1024.0
+        unit += 1
+    }
+    let tens: u64 = if n < 10.0 { 100 } else if n < 100.0 { 10 } else { 1 }
+    let cut = std.f64.floor(n * tens.to_f64()).to_u64()
+    let (whole, part) = (cut / tens, cut % tens)
+    if part == 0 { return "$whole ${UNITS[unit]}" }
+    let zero = if tens == 100 && part < 10 { "0" } else { "" }
+    "$whole.$zero$part ${UNITS[unit]}"
+}
+
+/// A number with a comma between thousands.
+priv fn grouped(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+priv fn count(n: u64, one: str, many: str) -> str { "${grouped(n)} ${if n == 1 { one } else { many }}" }
+
+/// What is taken of a disk.
+fn Disk.used(d: Disk) -> u64 { if d.total > d.free { d.total - d.free } else { 0 } }
+
+fn share(part: u64, whole: u64) -> f64 { if whole > 0 { std.num.min(1.0, part.to_f64() / whole.to_f64()) } else { 0.0 } }
+
+priv fn rounded(part: u64, whole: u64) -> u64 { std.f64.floor(share(part, whole) * 100.0 + 0.5).to_u64() }
+
+/// Of the whole, 0 to 100.
+fn Disk.percent(d: Disk) -> u64 { rounded(d.used(), d.total) }
+
+/// Almost full. By the rounded number, so that it and the words always agree.
+fn Disk.tight(d: Disk) -> bool { d.percent() >= 90 }
+
+fn percent_of(part: u64, whole: u64) -> str {
+    let n = rounded(part, whole)
+    if n == 0 && part > 0 && whole > 0 { "<1%" } else { "$n%" }
+}
+
+/// What of a disk is used beside a folder of it, so that the three numbers under the bar make 100.
+fn others_of(d: Disk, folder: u64) -> u64 {
+    let here = rounded(folder, d.total)
+    if d.percent() > here { d.percent() - here } else { 0 }
+}
+
+/// `days`: how many calendar days ago.
+fn last_seen(days: Option<i64>) -> str {
+    let .Some(n) = days else { return "Not connected" }
+    let when = if n < 1 { "today" } else if n == 1 { "yesterday" } else { "$n days ago" }
+    "Not connected, last seen $when"
+}
+
+fn disk_note(d: Disk, days: Option<i64>) -> str {
+    if !d.connected { return last_seen(days) }
+    let free = "${size(d.free)} free of ${size(d.total)}"
+    if d.tight() { "Almost full, $free" } else { free }
+}
+
+/// What the total at the top is.
+fn total_note(d: Disk, top: bool) -> str {
+    let of = if top { "used of ${size(d.total)}" } else { "used in this folder" }
+    if d.connected { of } else { "$of when last seen" }
+}
+
+fn rest_name(n: u64) -> str { count(n, "smaller item", "smaller items") }
+
+fn unread_note(unread: u64, missing: u64) -> str {
+    let folders = count(unread, "folder", "folders")
+    if missing > 0 {
+        let why = if unread > 0 { "$folders couldn’t be read, and " } else { "" }
+        return "${size(missing)} isn’t shown here: ${why}Windows keeps some space for itself."
+    }
+    if unread > 0 { "$folders couldn’t be read, so the real size may be larger." } else { "" }
+}
+
+/// The same for the whole window, when there is no disk to show. `problem` is a sentence of the engine.
+fn problem_note(problem: str) -> (str, str) {
+    if problem == "" || problem == "No disks found." { return ("No disks found", "A disk shows here once it has a drive letter.") }
+    let title = if problem.ends_with(".") { problem[0..problem.len() - 1].clone() } else { problem.clone() }
+    (title, "Close Disk Viewer and open it again.")
+}
+
+/// The title and the sentence in the place of the rows, when there are none.
+fn nothing_note(d: Disk, folder: Option<Folder>, top: bool) -> (str, str) {
+    let found = ("Scanning", "Sizes appear here as they are found.")
+    let .Some(f) = folder else {
+        if d.scanning { return found }
+        if d.connected { return ("This disk couldn’t be read", "Refresh to try again.") }
+        return ("This disk has no finished scan to show", "Connect it to scan it.")
+    }
+    if !f.complete { return found }
+    let why = unread_note(f.unread, f.missing)
+    if why != "" { return ("Nothing to show here", why) }
+    (if top { "This disk is empty" } else { "This folder is empty" }, "Nothing here takes up space.")
+}

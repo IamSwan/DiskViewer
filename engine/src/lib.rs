@@ -1,10 +1,12 @@
-//! The engine, shared by the app and the command line.
+//! The engine, shared by the app (through `ffi`) and the command line.
 
 pub mod disks;
 pub mod engine;
+pub mod ffi;
 pub mod headless;
 mod listing;
 mod scan;
+pub mod screen;
 mod snapshot;
 pub mod tree;
 

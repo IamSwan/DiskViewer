@@ -8,7 +8,7 @@ The owner's request: "I want to keep it barebones, I just want to track how much
 
 ## The screen
 
-There is one screen, shown in `design/mock.html`.
+There is one screen. `docs/screenshot.png` shows it with invented data.
 
 ### Left: disks
 
@@ -18,44 +18,46 @@ One entry per disk, with:
 - a bar filled to that percentage
 - a note such as "766 GB free of 2 TB"
 
-At 90% used or more, the bar and note turn orange and the note starts with "Almost full,". A disk that isn't connected shows "Not connected, last seen 12 days ago" instead, with a struck-through icon and a grey bar (still orange from 90%).
+At 90% used or more, the bar is drawn in the strong tone. A connected disk's note starts with "Almost full," and has an alert icon. A disk that isn't connected shows "Not connected, last seen 12 days ago" instead, with a disconnected-drive icon and a dimmed bar.
 
 Clicking a disk selects it and shows its top level on the right. A disk is already selected when the app opens.
 
 ### Right: what is taking the storage
 
 - A path at the top, starting with the disk name. Clicking any part goes back to that level.
-- Two small buttons next to the path: Open in Explorer shows the current folder in File Explorer (only while the disk is connected), and Refresh scans the disk again.
+- Two buttons next to the total: Open in Explorer shows the current folder in File Explorer (only while the disk is connected), and Refresh scans the disk again.
 - The total used at the current level, in large type.
-- A gauge of the whole disk: 50 cells of 2% each, filled for used space and hollow for free space. Inside a folder, the folder's part is bright and the other used space is dimmed. A legend below gives the percentages.
+- A meter of the whole disk, with a legend. Inside a folder, the folder's part is drawn at full strength and the other used space in a softer tone.
 - A line that moves while the disk is being scanned.
 - One row per folder or file, largest first, with an icon, its name, a bar, its share of the current level and its size. The largest row's bar is full width and the others are relative to it.
-- Folders have a chevron and a teal icon and bar, and clicking one opens it. Files are grey and can't be clicked.
+- Folders have a chevron, and clicking one opens it. Files have no chevron and can't be opened. The row that groups the rest is dimmed.
 
 ### Layout and style
 
-Dark only. The disks sit on the window's dark base; the contents are a raised, rounded panel beside them. The panes stack when the window is narrower than 800 px, with the disks in two columns, and each row's bar moves under its name when the panel is narrow. The mock uses the app's own `ui/style.css`, which holds the exact values. The main ones:
+Dark only. The colours, sizes and widgets come from the tokens and widgets of blood-ui-kit (`vendor/blood-ui-kit/kit/tokens.blood`), not from values in the app.
 
-| Use | Value |
+The window opens at 1100 x 720 and is never smaller than 900 x 600. The disks stay on the left at every width: their column is between 262 and 340 px wide, and the folder takes the rest. Below 1000 px wide the kit uses its narrow sizes, such as smaller buttons and gutters.
+
+| Part | Widget |
 | --- | --- |
-| Font | Hanken Grotesk, then Helvetica Neue, Arial; numbers are tabular |
-| Window base (also the native window background), panel | `#0e1213`, `#151a1c` |
-| Selected disk and hover, its border | `#1f2628`, `#6b7a7e` |
-| Lines | `#2b3437` |
-| Text, secondary, tertiary | `#eef2f2`, `#a9b5b8`, `#8c9a9d` |
-| Accent: gauge, hover, focus, scan line | `#56dcc6` |
-| Disk and folder bars | `#36b8a4` |
-| Almost full: bar and gauge, note | `#ff8f45`, `#ffa86e` |
-| Files, grouped rest and disconnected disks | `#8b9a9e` |
-| Other used space in the gauge: normal, almost full | `#3b7a72`, `#a05f30` |
+| Title bar | `bar` |
+| Disks | `list`, with a `meter` per disk and a `spinner` while it scans |
+| Path | `crumbs` |
+| Total | `h1`, with the words under it |
+| Refresh, Open in Explorer | `button`, with a tip when disabled |
+| Gauge of the disk | `meter`, with a legend |
+| Rows of the folder | `list`, with `icon`, `meter` and words |
+| Nothing to show, folder without items | `empty` |
+| Looking for disks | `spinner` and words |
 
-Motion is short: bars and cells fill when they first appear, and rows slide in when a folder opens. Updates during a scan don't replay it, and it is off when Windows asks for reduced motion.
+Motion is short and comes from the kit's motion tokens.
+
 ## Decisions
 
 - **Operating system:** Windows 10 and 11. Chosen by the owner.
-- **Tech stack:** Tauri 2. Rust lists and scans the disks; the screen is plain HTML, CSS and JavaScript in `ui/`, with no framework or bundler.
+- **Tech stack:** Blood 0.0.24 with blood-ui-kit for the window. Rust for the engine, linked into the app as a static library through a C interface. No WebView2, Tauri or Node.
 
-The mock uses fixed sample data. The app settles what it leaves open like this:
+The app settles what it leaves open like this:
 
 | Question | v1 |
 | --- | --- |
@@ -73,13 +75,32 @@ The mock uses fixed sample data. The app settles what it leaves open like this:
 
 ## Screen and engine
 
-The screen calls four Tauri commands and gets no events. It polls while a scan runs. All sizes are bytes, all times are Unix milliseconds. The engine starts the scans on launch by itself.
+The window calls the C functions of `engine/src/ffi.rs` and reads the state as JSON. Nothing in them waits for a disk: the engine's worker thread does the waiting. The window checks `dv_version` on each turn of its loop, and reads `dv_state` again when it has changed. It checks more often while a scan runs. All sizes are bytes, all times are Unix milliseconds. The engine starts the scans on launch by itself.
+
+```c
+void*    dv_open(void)                                 // starts the engine; one handle per window
+void     dv_close(void* handle)
+void     dv_go(void* handle, u8* json, size_t len)     // {"disk": id, "path": [names]}: where the user wants to be
+void     dv_scan(void* handle)                         // scans the disk that is shown again
+void     dv_explore(void* handle)                      // opens the folder that is shown in File Explorer
+void     dv_poke(void* handle)                         // loads again now, e.g. when the window comes to the front
+uint64_t dv_version(void* handle)                      // changes when the state does
+size_t   dv_state(void* handle, u8* out, size_t cap)   // writes the state if it fits in cap bytes; returns its length
+```
+
+The state is one JSON object. `version` is added by the engine, and `disk`, `path`, `folder` and `notice` are the place shown and what it holds:
 
 ```ts
-list_disks(): Disk[]            // connected first, by drive letter; the system disk leads
-open_folder({ disk: string, path: string[] }): Folder   // [] is the top level
-start_scan({ disk: string }): void                      // no effect if already scanning
-open_in_explorer({ disk: string, path: string[] }): void   // only a scanned folder on a connected disk
+type State = {
+  version: number
+  ready: boolean          // false until the first answer
+  disks: Disk[]           // connected first, by drive letter; the system disk leads
+  disk: string | null     // id of the disk shown
+  path: string[]          // the folder shown; [] is the top level
+  folder: Folder | null
+  problem: string | null  // e.g. "No disks found."
+  notice: { id: number, text: string } | null  // e.g. "This folder is no longer there."
+}
 
 type Disk = {
   id: string            // stable across launches and drive letter changes
@@ -100,11 +121,11 @@ type Folder = {
 }
 ```
 
-`open_folder` rejects with a string when the disk or path is unknown, for example after a rescan. The screen then goes up one level. Paths are looked up in the scan result, never on the disk.
+A path that is no longer in the scan falls back to its nearest parent that is there, and a disk that is not there gives the first disk, from its top. Paths are looked up in the scan result, never on the disk.
 
 ## Command line and MCP
 
-The owner asked for a way to let an AI model fetch the same information without the window. `disk-viewer-cli.exe` is a console program installed next to the app. It uses the same engine and the same saved scans, and never starts WebView2. Like the app, it only reads disks.
+The owner asked for a way to let an AI model fetch the same information without the window. `disk-viewer-cli.exe` is a console program installed next to the app. It uses the same engine and the same saved scans, and never opens a window. Like the app, it only reads disks.
 
 ```
 disk-viewer-cli disks

@@ -1,0 +1,249 @@
+/// What the engine publishes, what the window keeps beside it, and what each action does.
+namespace diskviewer
+
+@derive(Eq, std.Json)
+struct Disk {
+    id: str
+    name: str
+    connected: bool = true
+    scanning: bool = false
+    total: u64 = 0
+    free: u64 = 0
+    /// Unix milliseconds, when it is not connected.
+    @std.Json(rename: "lastSeen") last_seen: Option<i64> = .None
+}
+
+@derive(Eq, std.Json)
+struct Item { name: str, size: u64 = 0, folder: bool = false }
+
+@derive(Copy, Eq, std.Json)
+struct Rest { count: u64, size: u64 }
+
+/// The items are the largest ones, the largest first; `rest` is what comes after them.
+@derive(Eq, std.Json)
+struct Folder {
+    items: Vec<Item> = []
+    rest: Option<Rest> = .None
+    total: u64 = 0
+    unread: u64 = 0
+    missing: u64 = 0
+    complete: bool = true
+}
+
+@derive(Eq, std.Json)
+struct Notice { id: u64, text: str }
+
+/// The state of the engine.
+@derive(Eq, std.Json)
+struct Published {
+    version: u64 = 0
+    ready: bool = false
+    disks: Vec<Disk> = []
+    disk: Option<str> = .None
+    path: Vec<str> = []
+    folder: Option<Folder> = .None
+    problem: Option<str> = .None
+    notice: Option<Notice> = .None
+}
+
+/// A folder of a disk; without a path its top level.
+@derive(Eq, std.Json)
+struct Place { disk: str, path: Vec<str> = [] }
+
+fn published(json: [u8]) -> Published fails { std.json.Bad } { std.json.Cursor.new(json).decode<Published>()? }
+
+fn place_json(p: Place) -> str { std.json.encode(p) }
+
+/// What the window asks of the engine; `turn` hands it over.
+@derive(Eq)
+enum Ask { Go(Place), Scan, Explore }
+
+/// What a control or the loop asks of the window.
+@derive(Copy, Eq)
+enum Do {
+    Nothing
+    Disk { i: i64 }
+    /// A part of the path, 0 for the disk.
+    Step { i: i64 }
+    /// A row of the folder: used, or only reached by an arrow.
+    Item { i: i64, pressed: bool }
+    Up
+    Scan
+    Explore
+    /// `State.news` is there.
+    News
+    /// `State.news_days` is there.
+    Days
+    Sort
+    Slow
+}
+
+/// The name of the last row, which no file can have.
+const REST_ROW: str = "/"
+
+struct State {
+    now: Published = Published {}
+    /// For each disk, how many days ago it was seen.
+    days: Vec<Option<i64>> = []
+    /// The items in the order of the screen, which is not the newest one while the user aims at a row.
+    items: Vec<Item> = []
+    unsorted: bool = false
+    /// The current row by its name, so that it stays with it.
+    row: str = ""
+    /// Where the engine was asked to go and has not said that it is there.
+    wish: Option<Place> = .None
+    /// The list gets the focus on arrival.
+    to_list: bool = false
+    asks: Vec<Ask> = []
+    news: Option<Published> = .None
+    news_days: Vec<Option<i64>> = []
+    /// The notice that was shown last.
+    told: u64 = 0
+    /// The first state takes long enough to say so.
+    slow: bool = false
+    /// The clock of `turn`: the version it has read, when it began, until when it looks often.
+    version: u64 = 0
+    opened: u64 = 0
+    eager: u64 = 0
+}
+
+fn Published.at(p: Published) -> Option<u64> {
+    let .Some(id) = p.disk else { return .None }
+    p.disks.find_index { d => d.id == id }
+}
+
+/// The place on the screen.
+fn Published.place(p: Published) -> Option<Place> {
+    if p.disk is .Some(id) { .Some(Place { disk: id.clone(), path: p.path.clone() }) } else { .None }
+}
+
+/// Whether the engine will soon have something new, or the rows wait to be sorted.
+fn State.busy(s: State) -> bool {
+    if s.unsorted { return true }
+    for d in s.now.disks { if d.scanning { return true } }
+    if s.now.folder is .Some(f) { if !f.complete { if s.now.at() is .Some(i) { return s.now.disks[i].connected } } }
+    false
+}
+
+/// All rows of the folder.
+fn State.rows(s: State) -> u64 {
+    let rest = if s.now.folder is .Some(f) { f.rest is .Some(_) } else { false }
+    s.items.len() + if rest { 1 } else { 0 }
+}
+
+/// The place of the current row, or -1.
+fn State.row_at(s: State) -> i64 {
+    if s.row == "" { return -1 }
+    if s.row == REST_ROW { return if s.rows() > s.items.len() { s.items.len().to_i64() } else { -1 } }
+    for i in 0..s.items.len() { if s.items[i].name == s.row { return i.to_i64() } }
+    -1
+}
+
+/// The items in the order of `before`; new ones come after them, the largest first.
+fn steady(items: Vec<Item>, before: Vec<Item>) -> Vec<Item> {
+    let at = Map.new<str, u64>()
+    for i in 0..items.len() { let _ = at.insert(items[i].name.clone(), i) }
+    let out = Vec.new<Item>()
+    let done = Vec.filled(items.len(), false)
+    for old in before {
+        if at.get_view_str(old.name) is .Some(i) {
+            let i = i.clone()
+            if !done[i] {
+                out.push(items[i].clone())
+                done[i] = true
+            }
+        }
+    }
+    for i in 0..items.len() { if !done[i] { out.push(items[i].clone()) } }
+    out
+}
+
+priv fn State.go(mut s: State, move to: Place, to_list: bool) {
+    s.asks.push(.Go(to.clone()))
+    s.wish = .Some(move to)
+    s.to_list = to_list
+}
+
+/// The place without the last `n` folders.
+priv fn Place.cut(p: Place, keep: u64) -> Place {
+    let path = Vec.new<str>()
+    for i in 0..std.num.min(keep, p.path.len()) { path.push(p.path[i].clone()) }
+    Place { disk: p.disk.clone(), path: move path }
+}
+
+fn update(mut s: State, mut k: buk.Kit<Do>, do: Do, mut c: ui.Cmds<buk.Msg<Do>>) {
+    match do {
+        .Nothing => ()
+        .Disk { i } => {
+            if i < 0 || i.to_u64() >= s.now.disks.len() { return }
+            let to = Place { disk: s.now.disks[i.to_u64()].id.clone() }
+            if s.wish == .Some(to.clone()) || (s.wish is .None && s.now.place() == .Some(to.clone())) { return }
+            s.go(move to, false)
+        }
+        .Step { i } => if s.now.place() is .Some(p) { s.go(p.cut(std.num.max(0i64, i).to_u64()), true) }
+        .Up => {
+            // From where the last one leads: two of them go up two levels.
+            let from = if s.wish is .Some(w) { Option.Some(w.clone()) } else { s.now.place() }
+            if from is .Some(p) { if p.path.len() > 0 { s.go(p.cut(p.path.len() - 1), true) } }
+        }
+        .Item { i, pressed } => {
+            if i < 0 || i.to_u64() >= s.rows() { return }
+            let i = i.to_u64()
+            if i == s.items.len() {
+                s.row = REST_ROW
+                return
+            }
+            s.row = s.items[i].name.clone()
+            // Rows of a folder that is about to go open nothing, nor does the second click of a double click: it would meet
+            // the row that came under the pointer meanwhile.
+            if !pressed || !s.items[i].folder || s.wish is .Some(_) || k.second_click() { return }
+            if s.now.place() is .Some(p) {
+                p.path.push(s.items[i].name.clone())
+                s.go(move p, true)
+            }
+        }
+        .Scan => s.asks.push(.Scan)
+        .Explore => s.asks.push(.Explore)
+        .News => {
+            let news = std.mem.replace(mut s.news, .None)
+            if move news is .Some(p) { s.arrive(mut k, mut c, move p) }
+        }
+        .Days => s.days = std.mem.replace(mut s.news_days, [])
+        .Sort => {
+            s.unsorted = false
+            if s.now.folder is .Some(f) { s.items = f.items.clone() }
+        }
+        .Slow => s.slow = true
+    }
+}
+
+/// A new state of the engine comes on the screen.
+priv fn State.arrive(mut s: State, mut k: buk.Kit<Do>, mut c: ui.Cmds<buk.Msg<Do>>, move p: Published) {
+    let from = s.now.place()
+    let to = p.place()
+    let moved = from != to
+    let fresh: Vec<Item> = if p.folder is .Some(f) { f.items.clone() } else { [] }
+    // Under a pointer that is about to click, no other row takes the place of one.
+    let kept = if !moved && k.aiming() { steady(fresh, s.items) } else { fresh.clone() }
+    s.unsorted = kept != fresh
+    s.items = move kept
+    s.now = move p
+    s.days = std.mem.replace(mut s.news_days, [])
+    if moved || s.wish == to { s.wish = .None }
+    if moved {
+        s.row = ""
+        if from is .Some(a) { if to is .Some(b) {
+            // Back from a folder: that is the current row.
+            if a.disk == b.disk && b.path.len() < a.path.len() { if a.cut(b.path.len()) == b { s.row = a.path[b.path.len()].clone() } }
+        } }
+        let at = s.row_at()
+        // From the top, unless the row is further down than one sees from there.
+        k.reveal_row(LIST, if at >= list_fits(k) { at } else { 0 })
+        if s.to_list && s.rows() > 0 { c.send(.Kit(.To { id: list_id() })) }
+        s.to_list = false
+    }
+    if s.now.notice is .Some(n) { if n.id != s.told {
+        s.told = n.id
+        k.error(n.text)
+    } }
+}
