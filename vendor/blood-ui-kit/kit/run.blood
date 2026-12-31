@@ -1,0 +1,774 @@
+/// The loop of a window: input, what the kit does by itself, the frame.
+namespace buk
+
+/// How long the pointer rests on a control before its tooltip shows, and how far below the pointer that is.
+const TIP_DELAY_NS: u64 = 500000000
+const TIP_BELOW: f32 = 8.0
+
+/// Everything of a window: the page of the app under what floats over it.
+fn whole<S, M: std.Clone + std.Storable>(
+    s: S,
+    k: buk.Kit<M>,
+    mut v: ui.View<buk.Msg<M>>,
+    draw: |S, buk.Kit<M>, mut ui.View<buk.Msg<M>>| -> () from { draw },
+) {
+    let page = v.style(ui.Style { bg: .Some(k.t.page) })
+    v.stack("buk", ui.Box { h: .Fill, style: page }) { mut v =>
+        v.key(.Tab, ui.Mods {}, .Kit(.Tab { back: false }))
+        v.key(.Tab, ui.Mods { shift: true }, .Kit(.Tab { back: true }))
+        k.docked.with { mut d => d = false }
+        k.pictures.with { mut p => p.frame += 1 }
+        draw(s, k, mut v)
+        // The engine draws a focus ring of its own, except when a node says it stands for the control. The kit draws
+        // its ring itself, so that node is nowhere.
+        if !k.focus.is_none() {
+            let none = v.style(ui.Style { focus_for: k.focus })
+            v.spacer_styled("no-ring", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }, none)
+        }
+        toast_float(k, mut v)
+        if k.framed && !k.maximised {
+            // Without a native frame the window has this line; the system rounds the corners.
+            let line = v.style(ui.Style { overlay: true, blocks_input: false, border_w: 1.0, border: .Some(k.t.tone), radius: 8.0 })
+            v.rect("frame", ui.Box { h: .Fill, style: line })
+        }
+        floats(k, mut v)
+        tip(k, mut v)
+    }
+}
+
+/// What the kit does with a message of its own.
+priv fn Kit.take<M>(mut k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>, e: buk.Event) {
+    match e {
+        .Nothing => ()
+        .Tab { back } => { k.tab = .Some(back) }
+        .Focus { id } => {
+            k.by_key = true
+            k.same_text = true
+            k.wants = .Some(id)
+        }
+        .Open { id } => {
+            let was = k.is_open(id)
+            k.shut()
+            if !was { if w.rect_of(id) is .Some(at) { k.open = .Some(buk.Open { id, at, apart: 6.0 }) } }
+        }
+        .MenuKey { id } => {
+            k.by_key = true
+            k.menu_wish = .Some((id, 0))
+        }
+        .RowMenu { id, area, top, high } => {
+            k.by_key = true
+            k.row_to(area, top, high, 0.0)
+            k.menu_wish = .Some((id, 3))
+        }
+
+        .Context { id, x, y } => {
+            k.by_key = false
+            k.open = .Some(buk.Open { id, at: ui.Rect { x, y, w: 0.0, h: 0.0 }, apart: 0.0 })
+        }
+        .Shut => k.shut()
+        .Roll { x, y, by } => {
+            k.shut()
+            k.roll(w, x, y, by)
+        }
+        .To { id } => { k.wants = .Some(id) }
+        .PickAt { id, at } => {
+            let s = k.sorted_take(id)
+            s.at = at
+            k.sorted_put(id, move s)
+        }
+        .PickTo { id, list, at } => {
+            let s = k.sorted_take(id)
+            s.at = at
+            k.sorted_put(id, move s)
+            k.by_key = true
+            k.row_to(list.child("content"), at.to_f32() * PICK_ROW, PICK_ROW, 0.0)
+        }
+        .DyeGone { id, at } => {
+            let d = k.dye_take(id)
+            d.open = -1
+            d.short = false
+            d.at = std.num.max(0i64, at.to_i64())
+            d.tell.push(.Removed { i: at })
+            k.dye_put(id, move d)
+            k.shut()
+        }
+        .PickAll { id } => { let _ = k.sorted_take(id) }
+        .Row { list, area, top, high, over } => {
+            k.by_key = true
+            k.wants = .Some(list)
+            k.row_to(area, top, high, over)
+        }
+        .Card { row, i } => {
+            k.by_key = true
+            k.called = .Some((row, i, 4))
+        }
+        .ToastPressed => ()
+        .Pane { what } => { k.pane = .Some(what) }
+        .Typed => { k.caret_due = 0 }
+        .Reveal { id } => {
+            if k.typed_take(id) is .Some(e) {
+                e.shown = !e.shown
+                e.place(e.text.len, false)
+                k.typed_put(id, move e)
+            }
+            // The keys stay on the eye.
+            if k.by_key { k.peek = id } else { k.wants = .Some(id) }
+            k.caret_due = 0
+        }
+        .Bar { id, b } => k.bar_to(id, b)
+    }
+}
+
+/// Gives a message to the kit or to the app.
+fn answer<S, M: std.Clone + std.Storable>(
+    mut s: S,
+    mut k: buk.Kit<M>,
+    mut w: ui.Scene<buk.Msg<M>>,
+    move msg: buk.Msg<M>,
+    update: |mut S, mut buk.Kit<M>, move M, mut ui.Cmds<buk.Msg<M>>| -> () from { update },
+) {
+    let asked: Option<buk.Event> = .None
+    if msg is .Kit(.ToastPressed) { k.lost = true }
+    let msg: buk.Msg<M> = if msg is .Kit(.ToastPressed) {
+        if k.toasts.pressed() is .Some(m) { buk.Msg.App(move m) } else { buk.Msg.Kit(.Nothing) }
+    } else { move msg }
+    let sink = ui.dispatch_prepare(mut w)
+    match move msg {
+        .App(m) => update(mut s, mut k, move m, mut sink)
+        .Both { m, e } => {
+            k.take(w, e)
+            update(mut s, mut k, move m, mut sink)
+        }
+
+        .Kit(e) => asked = .Some(e)
+    }
+    ui.dispatch_commit(mut w, move sink)
+    if asked is .Some(e) { k.take(w, e) }
+}
+
+/// Feeds one input to the window without a system, as tests do.
+@inline
+pub fn feed<S, M: std.Clone + std.Storable>(
+    mut w: ui.Scene<buk.Msg<M>>,
+    mut s: S,
+    mut k: buk.Kit<M>,
+    input: ui.Input,
+    meta: ui.engine.InputMeta,
+    draw: |S, buk.Kit<M>, mut ui.View<buk.Msg<M>>| -> () from { draw },
+    update: |mut S, mut buk.Kit<M>, move M, mut ui.Cmds<buk.Msg<M>>| -> () from { update },
+) {
+    if meta.repeat { if input is .Key { key, .. } { if k.holds(key) { return } } }
+    if input is .Key { key, .. } {
+        k.presses = 0
+        if key is .Left || key is .Right || key is .Up || key is .Down { k.arrow() }
+    }
+    let down = input is .Down { .. }
+    let meta = ui.engine.InputMeta { mods: if input is .Key { mods, .. } { mods } else { meta.mods }, time_ns: w.now_ns, ..meta }
+    let (drv, pump) = ui.engine.InputDriver.begin_input_with_meta(mut w, input, 0, meta)
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                whole(s, k, mut w.draft, draw)
+                pump = drv.after_draw(mut w)
+            }
+            .On { msg } => {
+                answer(mut s, mut k, mut w, move msg, update)
+                pump = .Draw
+            }
+        }
+    }
+    if down { k.count_press(w) }
+    k.settle(mut w)
+    k.tell_late(mut s, mut w, update)
+}
+
+/// An arrow key on a control shows where the focus is, as Tab does.
+fn Kit.arrow<M>(mut k: buk.Kit<M>) {
+    let text = k.typed.with { mut m => m.contains(k.focus) }
+    if !k.focus.is_none() && !text { k.by_key = true }
+}
+
+/// Whether a key that is held down does nothing more: Enter, Space and Escape do their work once. In a text of several
+/// lines, Enter goes on.
+fn Kit.holds<M>(k: buk.Kit<M>, key: ui.KeyIn) -> bool {
+    let (text, lines) = k.typed.with { mut m => if m.get_view(k.focus) is .Some(e) { (true, !e.one) } else { (false, false) } }
+    match key {
+        .Escape => true
+        .Enter => !lines
+        .Space => !text
+        .Char { ch } => ch == 0x20 && !text
+        _ => false
+    }
+}
+
+priv fn Kit.holds_event<M>(k: buk.Kit<M>, e: ui.engine.HostEvent) -> bool {
+    let code = if e.kind == ui.engine.EV_KEY { e.a } else if e.kind == ui.engine.EV_TEXT || e.kind == ui.engine.EV_COMMIT { e.b } else { 0 }
+    match code {
+        13 => k.holds(.Enter)
+        27 => k.holds(.Escape)
+        32 => k.holds(.Space)
+        _ => false
+    }
+}
+
+/// Gives the app the messages that came of no input.
+@inline
+fn Kit.tell_late<S, M: std.Clone + std.Storable>(
+    mut k: buk.Kit<M>, mut s: S, mut w: ui.Scene<buk.Msg<M>>, update: |mut S, mut buk.Kit<M>, move M, mut ui.Cmds<buk.Msg<M>>| -> () from { update },
+) {
+    loop {
+        let all = k.late.with { mut l => std.mem.replace(mut l, Vec.new<M>()) }
+        for i in 0..all.len() { answer(mut s, mut k, mut w, .App(all[i].clone()), update) }
+        // What the app asked for in `turn` or just now. Input runs this by itself.
+        let sent = false
+        while ui.pop_next_send(mut w, 0) is .Some(msg) {
+            answer(mut s, mut k, mut w, move msg, update)
+            sent = true
+        }
+        if all.len() == 0 && !sent { break }
+        // Not for what the app sends itself from `turn`, which may be every time.
+        if all.len() > 0 { k.again = true }
+        w.invalidate()
+    }
+}
+
+/// Draws one frame of a headless window.
+@inline
+pub fn picture<S, M: std.Clone + std.Storable>(
+    s: S,
+    mut k: buk.Kit<M>,
+    mut w: ui.Scene<buk.Msg<M>>,
+    mut sh: ui.Window,
+    draw: |S, buk.Kit<M>, mut ui.View<buk.Msg<M>>| -> () from { draw },
+) needs { ui.WindowHost } {
+    let kind = w.step_host_with(s, mut sh) { s, mut v => whole(s, k, mut v, draw) }
+    hear(mut w, !(kind is .Idle | .Paint))
+    let _ = sh.present_offscreen(mut w, kind, false)
+    k.mind_shades(mut sh, mut w)
+    k.mind_pictures(mut sh, mut w)
+}
+
+/// Under Wayland the wait also ends when the compositor answers the picture that was just shown: no event, and nothing is
+/// due. The turn after it shows a picture, which brings the next answer, so a window would draw at the rate of the screen
+/// for good. At `rest` the kit sleeps on instead. Gives the number of events, and whether anything called for the turn.
+priv fn wait_for<M>(
+    mut sh: ui.Window,
+    mut w: ui.Scene<buk.Msg<M>>,
+    mut events: [ui.engine.HostEvent],
+    wait: u64,
+    rest: bool,
+) -> (u64, bool) needs { ui.WindowHost } {
+    let until = ui.WindowHost.now_ns() + wait * 1000000
+    // The shell answers some resizes and ticks by itself, inside the wait, with a frame of its own.
+    let frames = w.frames
+    let left = wait
+    loop {
+        let n = sh.poll_window(left, mut events, mut w, ui.OutlineText {})
+        if n > 0 || w.frames != frames { return (n, true) }
+        let now = ui.WindowHost.now_ns()
+        if now >= until { return (0, true) }
+        if !rest { return (0, false) }
+        left = (until - now) / 1000000 + 1
+    }
+}
+
+/// Runs a window until it closes.
+@inline
+pub fn Kit.run<S, M: std.Clone + std.Storable>(
+    mut k: buk.Kit<M>,
+    mut sh: ui.Window,
+    mut w: ui.Scene<buk.Msg<M>>,
+    mut s: S,
+    turn: |mut S, mut buk.Kit<M>, mut ui.Window, mut ui.Cmds<buk.Msg<M>>| -> () from { turn },
+    draw: |S, buk.Kit<M>, mut ui.View<buk.Msg<M>>| -> () from { draw },
+    update: |mut S, mut buk.Kit<M>, move M, mut ui.Cmds<buk.Msg<M>>| -> () from { update },
+) needs { ui.WindowHost, buk.Host, buk.Frame } {
+    let none = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let events = [none; 32]
+    let wait: u64 = 0
+    let linux = std.os.target_os() == 0
+    // Whether the next wait ends only with an event or with its time.
+    let rest = false
+    buk.Host.window_is(sh.core.host_handle())
+    while !w.quit {
+        let (n, called) = if linux { wait_for(mut sh, mut w, mut events, wait, rest) } else {
+            (sh.poll_window(wait, mut events, mut w, ui.OutlineText {}), true)
+        }
+        k.again = false
+        let alive = true
+        for i in 0..n {
+            if (events[i].mods & ui.engine.MOD_REPEAT) != 0 && k.holds_event(events[i]) { continue }
+            if events[i].kind == ui.engine.EV_KEY && events[i].a >= 63232 && events[i].a <= 63235 { k.arrow() }
+            if events[i].kind == ui.engine.EV_KEY { k.presses = 0 }
+            // A click on the icon in the Dock wants the window.
+            if events[i].kind == ui.EV_REOPEN { sh.set_visible(true) }
+            if events[i].kind == ui.engine.EV_FOCUS { k.fronted = true }
+            // The end of the session is no question.
+            if events[i].kind == ui.engine.EV_QUIT && events[i].mods == 0 && k.asks_close {
+                k.closing = true
+                continue
+            }
+            let (drv, pump) = ui.engine.RouteDriver.begin_step(mut sh, events[i], mut w)
+            loop {
+                match move pump {
+                    .Done => break
+                    .Draw => {
+                        whole(s, k, mut w.draft, draw)
+                        let (d, p) = ui.engine.RouteDriver.after_step_draw(move drv, mut sh, mut w)
+                        drv = move d
+                        pump = move p
+                    }
+                    .On { msg } => {
+                        answer(mut s, mut k, mut w, move msg, update)
+                        pump = .Draw
+                    }
+                }
+            }
+            if events[i].kind == ui.engine.EV_DOWN { k.count_press(w) }
+            if !drv.alive() { alive = false }
+            if !alive { break }
+        }
+        if !alive { break }
+        // Only input moves the clock of the window; messages and the theme of Windows can't wait for that.
+        w.now_ns = std.num.max(w.now_ns, ui.WindowHost.now_ns())
+        let sink = ui.dispatch_prepare(mut w)
+        turn(mut s, mut k, mut sh, mut sink)
+        ui.dispatch_commit(mut w, move sink)
+        k.mind_window(mut sh, mut w)
+        k.settle(mut w)
+        k.tell_late(mut s, mut w, update)
+        k.mind_shades(mut sh, mut w)
+        k.mind_pictures(mut sh, mut w)
+        let copied = k.clip.with { mut c => std.mem.replace(mut c, .None) }
+        if copied is .Some(text) {
+            let _ = ui.engine.host_clipboard_write(sh.core.host_handle(), text)
+        }
+        let pastes = k.paste.with { mut p => std.mem.replace(mut p, false) }
+        if pastes {
+            if ui.engine.host_clipboard_read(sh.core.host_handle()) is .Some(text) {
+                feed(mut w, mut s, mut k, .Commit { text: move text }, ui.engine.InputMeta {}, draw, update)
+            }
+        }
+        let kind = w.step_host_with(s, mut sh) { s, mut v => whole(s, k, mut v, draw) }
+        hear(mut w, !(kind is .Idle | .Paint))
+        if !w.a11y.update.is_empty() { ui.engine.Backend.access(mut sh, w.a11y) }
+        let _ = sh.present(mut w, kind, w.wants_frame())
+        k.mind_input(mut sh, w)
+        if k.framed { frame_holes(sh, w, mut k.holes) }
+        wait = k.patience(w)
+        // A turn that something called for has one more after it, as ever: what `draw` asked for is done in that one.
+        // After a turn that nothing called for and that changed nothing, the window is at rest.
+        rest = !called && !k.again && !w.wants_frame_now()
+    }
+    buk.Host.window_is(0)
+}
+
+/// Tells the system where the text is that an input method works on.
+priv fn Kit.mind_input<M>(mut k: buk.Kit<M>, mut sh: ui.Window, w: ui.Scene<buk.Msg<M>>) needs { ui.WindowHost } {
+    let at = k.at_caret.with { mut c => c }
+    let cursor = ui.ImeCursor.inactive()
+    if at is .Some((id, r)) { if id == w.focused() {
+        if w.rect_of(id) is .Some(o) { cursor = ui.ImeCursor.at(ui.Rect { x: o.x + r.x, y: o.y + r.y, w: r.w, h: r.h }, 0, 0) }
+    } }
+    if cursor != k.ime {
+        k.ime = cursor
+        let _ = sh.set_ime_cursor(cursor)
+    }
+}
+
+/// How long the loop may sleep, in milliseconds.
+priv fn Kit.patience<M>(k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>) -> u64 {
+    let more = k.late.with { mut l => l.len() > 0 }
+    if more { return 0 }
+    if w.wants_frame_now() || k.in_motion(w) { return 16 }
+    let due: u64 = w.now_ns + 1000000000
+    if w.next_deadline_ns() is .Some(t) { due = std.num.min(due, t) }
+    if k.rest_due > 0 { due = std.num.min(due, k.rest_due) }
+    if k.toasts.due > 0 { due = std.num.min(due, k.toasts.due) }
+    if k.caret_due > 0 { due = std.num.min(due, k.caret_due) }
+    if k.turn_every > 0 { due = std.num.min(due, w.now_ns + k.turn_every * 1000000) }
+    if due <= w.now_ns { 1 } else { (due - w.now_ns) / 1000000 + 1 }
+}
+
+/// Whether something that moves by the clock can be seen: in the window, and in all it scrolls in.
+priv fn Kit.in_motion<M>(k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>) -> bool {
+    if !k.shown { return false }
+    let ids = k.moves.with { mut m => m.clone() }
+    for i in 0..ids.len() {
+        let .Some(r) = w.rect_of(ids[i]) else { continue }
+        let seen = meets(r, ui.Rect { x: 0.0, y: 0.0, w: k.size.w, h: k.size.h })
+        let at = node_of(w, ids[i])
+        let areas = Vec.new<ui.Id>()
+        k.areas.with { mut m => for a in m.keys_view()[0..] { if m.get_view(a) is .Some(it) { if it.there { areas.push(a) } } } }
+        for n in 0..areas.len() {
+            let on = node_of(w, areas[n])
+            if on >= at || w.slab.v.decl.end[on].to_u64() <= at { continue }
+            if w.rect_of(areas[n]) is .Some(b) { if !meets(r, b) { seen = false } }
+        }
+        if seen { return true }
+    }
+    false
+}
+
+priv fn meets(a: ui.Rect, b: ui.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// After input: moves the focus where the kit or the app wants it, and minds the tooltip.
+pub fn Kit.settle<M: std.Clone + std.Storable>(mut k: buk.Kit<M>, mut w: ui.Scene<buk.Msg<M>>) {
+    let size = w.vp()
+    if size.w != k.size.w || size.h != k.size.h {
+        k.size = size
+        k.t = buk.Tokens.new(k.t.dark, k.t.still, size.w, size.h)
+        k.again = true
+        w.invalidate()
+    }
+    k.aim_now = w.now_ns
+    k.aim_held = !w.eph.press.is_none()
+    if w.eph.pointer_x != k.aim_x || w.eph.pointer_y != k.aim_y {
+        k.aim_x = w.eph.pointer_x
+        k.aim_y = w.eph.pointer_y
+        if !(w.eph.pointer is .Away) { k.aim_ns = w.now_ns }
+    }
+    let changed = k.mind_screen(w)
+    k.tabbed = false
+    if k.mind_dyes(w) { changed = true }
+    if k.mind_open(w) { changed = true }
+    if k.menu_wish is .Some((id, wait)) {
+        k.menu_wish = .None
+        if wait > 0 { k.menu_wish = .Some((id, wait - 1)) }
+        else if w.rect_of(id) is .Some(at) { k.open = .Some(buk.Open { id, at, apart: 6.0 }) }
+        changed = true
+    }
+    if k.stale {
+        k.stale = false
+        changed = true
+    }
+    k.mind_picks(w)
+    if k.mind_dialogs(mut w) { changed = true }
+    if k.mind_toast(w.now_ns) { changed = true }
+    if k.tab is .Some(back) {
+        k.tab = .None
+        k.by_key = true
+        k.tabbed = true
+        let to = k.next_stop(mut w, back)
+        k.focus_to(mut w, to)
+        changed = true
+    }
+    if k.called is .Some((row, i, tries)) {
+        // A card far from view is there from the next frame on.
+        let id = k.notes.with { mut m => if m.get_view(row.child("#$i")) is .Some(n) { n.row } else { ui.NO_KEY } }
+        if !id.is_none() && w.rect_of(id) is .Some(_) {
+            k.wants = .Some(id)
+            k.called = .None
+        } else { k.called = if tries > 0 { .Some((row, i, tries - 1)) } else { .None } }
+        changed = true
+    }
+    if k.wants is .Some(id) {
+        k.wants = .None
+        k.focus_to(mut w, id)
+        changed = true
+    }
+    if k.led(mut w) { changed = true }
+    if w.focused().is_none() && !k.focus.is_none() {
+        // A control that was turned off under the focus: Tab goes on from there.
+        let off = true
+        let stops = k.stops_of(w)
+        for i in 0..stops.len() { if w.slab.v.decl.id[stops[i]] == k.focus { off = false } }
+        k.was = if off && w.rect_of(k.focus) is .Some(_) { k.focus } else { ui.NO_KEY }
+        if off && k.was.is_none() { k.lost = true }
+    }
+    if k.lost && k.dialogs.len() == 0 && k.open is .None {
+        // What had the focus is gone: the screen has it again, where it began.
+        k.lost = false
+        let first = if k.begin.is_none() { ui.NO_KEY } else { k.stop_after(w, k.begin) }
+        if !first.is_none() {
+            k.focus_to(mut w, first)
+            changed = true
+        }
+    }
+    if w.eph.pointer_focus && k.by_key {
+        k.by_key = false
+        changed = true
+    }
+    let at = w.focused()
+    let new_focus = at != k.focus
+    let box = w.rect_of(at) ?? ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if at != k.focus && !at.is_none() {
+        let (row, place) = k.notes.with { mut m => if m.get_view(at) is .Some(n) { (n.row, n.place) } else { (ui.NO_KEY, -1i64) } }
+        if !row.is_none() { let _ = k.stops.insert(row, at) }
+        if place >= 0 { let _ = k.places.insert(row, place) }
+    }
+    if at != k.focus { k.text_focus(at) }
+    if at != k.focus || box.w != k.focus_w || box.h != k.focus_h {
+        k.focus = at
+        k.focus_w = box.w
+        k.focus_h = box.h
+        changed = true
+    }
+    if k.mind_tip(w) { changed = true }
+    if k.mind_areas(mut w, new_focus) { changed = true }
+    if k.mind_text(w) { changed = true }
+    if k.in_motion(w) { changed = true }
+    k.moves.with { mut m => m.clear() }
+    k.same_text = false
+    if changed {
+        k.again = true
+        w.invalidate()
+    }
+}
+
+fn Kit.focus_to<M>(k: buk.Kit<M>, mut w: ui.Scene<buk.Msg<M>>, id: ui.Id) {
+    let _ = ui.focus_button(mut w.eph, id)
+    let _ = ui.engine.place_field_focus(mut w, id)
+}
+
+const BLINK_NS: u64 = 500000000
+
+/// The focus goes to `to`: a secret that was open closes, and a key selects all of a text of one line.
+priv fn Kit.text_focus<M>(mut k: buk.Kit<M>, to: ui.Id) {
+    let peek = k.peek
+    k.peek = ui.NO_KEY
+    if !peek.is_none() && to != peek { if k.typed_take(peek) is .Some(e) {
+        if e.eye != to { e.shown = false } else { k.peek = peek }
+        k.typed_put(peek, move e)
+    } }
+    if k.typed_take(k.focus) is .Some(e) {
+        if e.shown && to == e.eye { k.peek = k.focus } else { e.shown = false }
+        e.marked = ""
+        e.press = .Up
+        k.typed_put(k.focus, move e)
+    }
+    if k.typed_take(to) is .Some(e) {
+        if ((k.by_key && !k.same_text) || k.whole_text) && e.one {
+            e.anchor = 0
+            e.caret = e.text.len
+        }
+        k.typed_put(to, move e)
+    }
+    k.whole_text = false
+    k.same_text = false
+}
+
+fn Kit.typed_take<M>(k: buk.Kit<M>, id: ui.Id) -> Option<buk.Typed> { k.typed.with { mut m => m.remove(id) } }
+fn Kit.typed_put<M>(k: buk.Kit<M>, id: ui.Id, move e: buk.Typed) { k.typed.with { mut m => { let _ = m.insert(id, move e) } } }
+/// The cursor of a text, whether a secret may stay open, and the sizes the widgets asked for.
+priv fn Kit.mind_text<M>(mut k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>) -> bool {
+    let changed = false
+    let texts = k.typed.with { mut m => m.contains(k.focus) }
+    if !texts { k.caret_due = 0 }
+    else if k.caret_due == 0 {
+        k.caret_on = true
+        k.caret_due = w.now_ns + BLINK_NS
+        changed = true
+    } else if w.now_ns >= k.caret_due {
+        k.caret_on = !k.caret_on
+        k.caret_due = w.now_ns + BLINK_NS
+        changed = true
+    }
+    let ids = Vec.new<ui.Id>()
+    k.sizes.with { mut m => for x in m.keys_view()[0..] { ids.push(x) } }
+    for i in 0..ids.len() {
+        if w.rect_of(ids[i]) is .Some(r) {
+            let (old, size_only) = k.sizes.with { mut m =>
+                let (o, only) = m.get_cloned(ids[i]) ?? (r, true)
+                m.insert(ids[i], (r, only))
+                (o, only)
+            }
+            if old.w != r.w || old.h != r.h || (!size_only && (old.x != r.x || old.y != r.y)) { changed = true }
+        }
+    }
+    changed
+}
+
+/// The control Tab goes to: a row of chips or cards is one stop, so its other items are passed.
+fn Kit.next_stop<M>(k: buk.Kit<M>, mut w: ui.Scene<buk.Msg<M>>, back: bool) -> ui.Id {
+    let stops = k.stops_of(w)
+    if stops.len() == 0 { return w.eph.focus }
+    // With the focus on nothing, the screen has it: it goes on from there, past the bar.
+    let from = node_of(w, if !w.eph.focus.is_none() || k.dialogs.len() > 0 { w.eph.focus } else if k.was.is_none() { k.screen } else { k.was })
+    let at = if from == w.slab.v.decl.id[0..].len { if back { 0 } else { stops.len() - 1 } } else {
+        let n = 0u64
+        while n < stops.len() && (if back { stops[n] < from } else { stops[n] <= from }) { n += 1 }
+        if back { n } else { n + stops.len() - 1 }
+    }
+    let to = if back { (at + stops.len() - 1) % stops.len() } else { (at + 1) % stops.len() }
+    w.slab.v.decl.id[stops[to]]
+}
+
+/// Where in the declaration this is; past the end when it is not there.
+fn node_of<M>(w: ui.Scene<buk.Msg<M>>, id: ui.Id) -> u64 {
+    let ids = w.slab.v.decl.id[0..]
+    let i = 0u64
+    while i < ids.len && ids[i] != id { i += 1 }
+    i
+}
+
+/// Every Tab stop there is, by its place in the declaration: in the topmost layer that covers the window. The order of the
+/// engine knows only what is in view.
+fn Kit.stops_of<M>(k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>) -> Vec<u64> {
+    let from: u64 = 0
+    let end = w.slab.v.decl.len()
+    for i in 0..w.slab.v.decl.len() {
+        if !w.slab.v.decl.is_overlay(i) || !w.slab.v.decl.style_of(i).blocks_input { continue }
+        from = i
+        end = w.slab.v.decl.end[i].to_u64()
+    }
+    let acts = Vec.new<u64>()
+    for i in from..end { if w.slab.v.decl.msg[i] is .Some(_) { acts.push(i) } }
+    for q in 0..w.slab.v.decl.marks.len() {
+        let mark = w.slab.v.decl.marks[q]
+        let i = mark.node.to_u64()
+        if i < from || i >= end || !(mark.draggable || mark.input_handler) || w.slab.v.decl.msg[i] is .Some(_) { continue }
+        acts.push(i)
+    }
+    acts.sort()
+    let out = Vec.new<u64>()
+    for i in 0..acts.len() {
+        if i > 0 { if acts[i] == acts[i - 1] { continue } }
+        if ui.engine.is_modal_backdrop(w.slab.v.decl, acts[i]) { continue }
+        let id = w.slab.v.decl.id[acts[i]]
+        let skip = k.notes.with { mut m => if m.get_view(id) is .Some(n) { n.skip } else { false } }
+        if !skip || id == w.eph.focus { out.push(acts[i]) }
+    }
+    out
+}
+/// A tooltip shows once the pointer has rested on a control, where the pointer is, and goes when it leaves.
+priv fn Kit.mind_tip<M>(mut k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>) -> bool {
+    let over = w.hovered()
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    let left = if k.tip_off.is_none() { false } else if w.rect_of(k.tip_off) is .Some(r) { !within(r, x, y) } else { true }
+    if over != k.over || left {
+        k.over = over
+        k.tip_off = ui.NO_KEY
+        k.rest_due = w.now_ns + TIP_DELAY_NS
+        k.rest_x = x
+        k.rest_y = y
+        let had = k.tip is .Some(_)
+        k.tip = .None
+        return had
+    }
+    if k.tip is .Some(_) { return false }
+    if x != k.rest_x || y != k.rest_y {
+        k.rest_x = x
+        k.rest_y = y
+        k.rest_due = w.now_ns + TIP_DELAY_NS
+        return false
+    }
+    if k.rest_due == 0 || w.now_ns < k.rest_due { return false }
+    k.rest_due = 0
+    let text = k.notes.with { mut m => if m.get_view(over) is .Some(n) { n.tip.clone() } else { "" } }
+    if text == "" {
+        let (off, why) = k.tip_of_off(w, x, y)
+        if why == "" { return false }
+        k.tip_off = off
+        text = move why
+    }
+    k.tip = .Some(buk.Tip { text: move text, x, y: y + TIP_BELOW })
+    true
+}
+
+priv fn within(r: ui.Rect, x: f32, y: f32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+/// What is turned off gets no pointer from the engine, but its tooltip says why it is so; nor does a name that is only cut.
+/// It must not lie under a dialog or be scrolled out of its area.
+priv fn Kit.tip_of_off<M>(k: buk.Kit<M>, w: ui.Scene<buk.Msg<M>>, x: f32, y: f32) -> (ui.Id, str) {
+    let best = ui.NO_KEY
+    let said = ""
+    let from: u64 = 0
+    let end = w.slab.v.decl.len()
+    for i in 0..w.slab.v.decl.len() {
+        if w.slab.v.decl.is_overlay(i) && w.slab.v.decl.style_of(i).blocks_input {
+            from = i
+            end = w.slab.v.decl.end[i].to_u64()
+        }
+    }
+    for q in 0..w.slab.v.decl.marks.len() {
+        let mark = w.slab.v.decl.marks[q]
+        let i = mark.node.to_u64()
+        if i < from || i >= end { continue }
+        let name = mark.input_handler && w.slab.v.decl.msg[i] is .None
+        if (mark.flags & ui.DISABLED) == 0 && !name { continue }
+        let id = w.slab.v.decl.id[i]
+        let why = k.notes.with { mut m => if m.get_view(id) is .Some(n) { n.tip.clone() } else { "" } }
+        if why == "" { continue }
+        let .Some(r) = w.rect_of(id) else { continue }
+        if !within(r, x, y) { continue }
+        let cut = false
+        let areas = Vec.new<ui.Id>()
+        k.areas.with { mut m => for a in m.keys_view()[0..] { if m.get_view(a) is .Some(it) { if it.there { areas.push(a) } } } }
+        for n in 0..areas.len() {
+            let at = node_of(w, areas[n])
+            if at >= i || at >= w.slab.v.decl.len() || w.slab.v.decl.end[at].to_u64() <= i { continue }
+            if w.rect_of(areas[n]) is .Some(b) { if !within(b, x, y) { cut = true } }
+        }
+        if !cut {
+            best = id
+            said = move why
+        }
+    }
+    (best, said)
+}
+
+priv fn tip<M>(k: buk.Kit<M>, mut v: ui.View<buk.Msg<M>>) {
+    if k.tip is .Some(t) {
+        let font = buk.font(.Strong, buk.TEXT_LABEL)
+        let w = v.measure_text(t.text, font) + 20.0
+        let h: f32 = 29.0
+        let x = std.num.max(0.0, std.num.min(t.x, k.size.w - w))
+        let y = std.num.max(0.0, std.num.min(t.y, k.size.h - h))
+        let over = v.style(ui.Style { overlay: true, blocks_input: false })
+        let card = v.style(ui.Style { bg: .Some(k.t.ink), radius: buk.RADIUS_CONTROL })
+        let words = v.style(ui.Style { color: .Some(k.t.on_ink), font })
+        v.col("tip", ui.Box { h: .Fill, style: over, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("card", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center, style: card }) { mut v =>
+                v.text("text", t.text, words)
+            }
+        }
+    }
+}
+
+/// The size and the looks of the window, and what its buttons asked for.
+priv fn Kit.mind_window<M>(mut k: buk.Kit<M>, mut sh: ui.Window, mut w: ui.Scene<buk.Msg<M>>) needs { ui.WindowHost, buk.Host, buk.Frame } {
+    if k.pane is .Some(what) {
+        k.pane = .None
+        if k.framed { frame_do(sh, what) }
+    }
+    if k.dark is .Some(dark) {
+        k.dark = .None
+        if dark != k.t.dark { k.set_dark(mut sh, mut w, dark) }
+    }
+    if k.framed {
+        let shown = frame_shown(sh)
+        if shown != k.shown {
+            // What rested while nobody saw it goes on.
+            k.shown = shown
+            k.again = true
+            w.invalidate()
+        }
+        let max = frame_zoomed(sh)
+        if max != k.maximised {
+            k.maximised = max
+            k.again = true
+            w.invalidate()
+        }
+    }
+    if w.now_ns >= k.looked + 1000000000 {
+        k.looked = w.now_ns
+        let (dark, still) = system_looks()
+        if k.follows && dark != k.t.dark { k.set_dark(mut sh, mut w, dark) }
+        if still != k.system_still {
+            k.system_still = still
+            k.keep_still()
+            k.again = true
+            w.invalidate()
+        }
+    }
+    w.prefer(if k.t.still { .Reduced } else { .Full })
+}
+
+fn Kit.set_dark<M>(mut k: buk.Kit<M>, mut sh: ui.Window, mut w: ui.Scene<buk.Msg<M>>, dark: bool) needs { ui.WindowHost } {
+    let _ = sh.set_theme(if dark { .Dark } else { .Light })
+    k.t = buk.Tokens.new(dark, k.t.still, k.size.w, k.size.h)
+    k.again = true
+    w.invalidate()
+}

@@ -1,0 +1,17 @@
+/// `buk`: the widgets, the shell of a window and the design tokens of blood-ui-kit.
+Package {
+    name: "buk"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "motion", source: .Blood },
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.tokens", source: .Blood },
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["buk_*", "blood_win_*", "ui_win_hwnd_for_host", "SetWindowSubclass", "DefSubclassProc", "RemoveWindowSubclass", "GetDpiForWindow", "GetClientRect", "ScreenToClient", "GetWindowLongPtrW", "SetWindowLongPtrW", "SetWindowPos", "ShowWindow", "IsZoomed", "IsIconic", "IsWindowVisible", "PostMessageW", "SendMessageW", "GetWindowRect", "GetCursorPos", "SetCapture", "ReleaseCapture"]
+        common: Link { c_sources: ["native/looks.c"], c_flags: ["-std=c23"] }
+        windows: Link { libs: ["user32", "comctl32"] }
+        macos: Link { frameworks: ["CoreFoundation"] }
+        linux: Link { libs: ["wayland-client"] }
+    } }
+}
