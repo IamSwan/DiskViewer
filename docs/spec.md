@@ -14,35 +14,42 @@ There is one screen, shown in `design/mock.html`.
 
 One entry per disk, with:
 
-- its name and the percentage used
+- a disk icon, its name and the percentage used, with a small spinner while it is being scanned
 - a bar filled to that percentage
 - a note such as "766 GB free of 2 TB"
 
-At 90% used or more, the bar and note turn orange and the note starts with "Almost full,". A disk that isn't connected shows "Not connected, last seen 12 days ago" instead.
+At 90% used or more, the bar and note turn orange and the note starts with "Almost full,". A disk that isn't connected shows "Not connected, last seen 12 days ago" instead, with a struck-through icon and a grey bar (still orange from 90%).
 
 Clicking a disk selects it and shows its top level on the right. A disk is already selected when the app opens.
 
 ### Right: what is taking the storage
 
 - A path at the top, starting with the disk name. Clicking any part goes back to that level.
-- The total used at the current level, next to two small buttons: Open in Explorer shows the current folder in File Explorer (only while the disk is connected), and Refresh scans the disk again.
-- One row per folder or file, largest first, with its name, its size and a bar. The largest row's bar is full width and the others are relative to it.
-- Folders have a chevron, and clicking one opens it. Files can't be clicked.
+- Two small buttons next to the path: Open in Explorer shows the current folder in File Explorer (only while the disk is connected), and Refresh scans the disk again.
+- The total used at the current level, in large type.
+- A gauge of the whole disk: 50 cells of 2% each, filled for used space and hollow for free space. Inside a folder, the folder's part is bright and the other used space is dimmed. A legend below gives the percentages.
+- A line that moves while the disk is being scanned.
+- One row per folder or file, largest first, with an icon, its name, a bar, its share of the current level and its size. The largest row's bar is full width and the others are relative to it.
+- Folders have a chevron and a teal icon and bar, and clicking one opens it. Files are grey and can't be clicked.
 
 ### Layout and style
 
-The two panes sit side by side, and stack when the window is narrow. Take exact colors and sizes from the mock. The main ones:
+Dark only. The disks sit on the window's dark base; the contents are a raised, rounded panel beside them. The panes stack when the window is narrower than 800 px, with the disks in two columns, and each row's bar moves under its name when the panel is narrow. The mock uses the app's own `ui/style.css`, which holds the exact values. The main ones:
 
 | Use | Value |
 | --- | --- |
-| Font | Hanken Grotesk, then Helvetica Neue, Arial |
-| Text, secondary text | `#14191c`, `#465057` |
-| Disk pane, selected disk | `#f1f4f5`, `#ffffff` |
-| Bar track and row lines | `#d3dade` |
-| Disk bar | `#465057` |
-| Almost full: bar, note | `#c74600`, `#a83a00` |
-| Folder bar | `#257de0` |
+| Font | Hanken Grotesk, then Helvetica Neue, Arial; numbers are tabular |
+| Window base (also the native window background), panel | `#0e1213`, `#151a1c` |
+| Selected disk and hover, its border | `#1f2628`, `#6b7a7e` |
+| Lines | `#2b3437` |
+| Text, secondary, tertiary | `#eef2f2`, `#a9b5b8`, `#8c9a9d` |
+| Accent: gauge, hover, focus, scan line | `#56dcc6` |
+| Disk and folder bars | `#36b8a4` |
+| Almost full: bar and gauge, note | `#ff8f45`, `#ffa86e` |
+| Files, grouped rest and disconnected disks | `#8b9a9e` |
+| Other used space in the gauge: normal, almost full | `#3b7a72`, `#a05f30` |
 
+Motion is short: bars and cells fill when they first appear, and rows slide in when a folder opens. Updates during a scan don't replay it, and it is off when Windows asks for reduced motion.
 ## Decisions
 
 - **Operating system:** Windows 10 and 11. Chosen by the owner.

@@ -1,65 +1,51 @@
 <!doctype html>
-<!-- Visual reference for Disk Viewer. All disks, folders and sizes are invented. -->
+<!--
+Visual reference for Disk Viewer. All disks, folders and sizes are invented.
+It wears the app's own style sheet, so the two cannot drift apart. The markup below follows ui/index.html.
+-->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
 <title>Disk Viewer mock</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&display=swap">
-<style>
-body { margin: 0; }
-button { border: 0; background: transparent; color: #14191c; font: inherit; text-align: left; cursor: pointer; }
-.app { min-height: 100vh; display: flex; flex-wrap: wrap; align-items: stretch; background: #ffffff; color: #14191c; font: 16px/1.4 'Hanken Grotesk', 'Helvetica Neue', Arial, sans-serif; }
-
-.disks { flex: 1 1 320px; box-sizing: border-box; padding: 28px 20px; background: #f1f4f5; display: flex; flex-direction: column; gap: 6px; }
-.disks h1 { margin: 0 0 10px; padding: 0 16px; font-size: 18px; font-weight: 700; }
-#disk-list { display: contents; }
-.disk { padding: 14px 16px 16px; border-radius: 8px; }
-.disk[aria-pressed="true"] { background: #ffffff; }
-.disk-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; font-size: 18px; font-weight: 600; }
-.disk-pct { font-weight: 700; }
-.disk-track { display: block; height: 12px; margin: 8px 0; border-radius: 4px; background: #d3dade; overflow: hidden; }
-.disk-fill { display: block; height: 12px; background: #465057; }
-.disk-note { display: block; font-size: 14px; color: #465057; }
-.disk.tight .disk-fill { background: #c74600; }
-.disk.tight .disk-note { color: #a83a00; }
-
-.contents { flex: 999 1 480px; min-width: 0; box-sizing: border-box; padding: 24px 40px 40px; display: flex; flex-direction: column; }
-.contents-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 24px; margin-bottom: 10px; }
-#path { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin-left: -6px; }
-.sep { color: #6a757c; font-size: 22px; }
-.crumb { min-height: 44px; padding: 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -0.01em; color: #5a656b; }
-.crumb:last-child { color: #14191c; }
-.meta { display: flex; align-items: center; gap: 16px; }
-.actions { display: flex; gap: 8px; }
-.actions button { min-width: 84px; height: 32px; padding: 0 12px; border-radius: 8px; background: #f1f4f5; color: #465057; font-size: 14px; font-weight: 600; text-align: center; }
-#total { color: #465057; }
-#rows { display: contents; }
-.row { min-height: 68px; padding: 10px 0; border-top: 1px solid #d3dade; display: flex; flex-direction: column; justify-content: center; gap: 7px; }
-.row:disabled { cursor: default; }
-.row-head { align-self: stretch; display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.row-size { margin-left: auto; font-variant-numeric: tabular-nums; }
-.row-track { align-self: stretch; display: block; height: 10px; }
-.row-bar { display: block; height: 10px; border-radius: 0 4px 4px 0; background: #257de0; }
-</style>
+<link rel="stylesheet" href="../ui/style.css">
 </head>
 <body>
-<div class="app">
-<section class="disks" aria-label="Disks">
-<h1>Disks</h1>
-<div id="disk-list"></div>
+<section class="disks" aria-labelledby="disks-title">
+  <h1 id="disks-title">Disks</h1>
+  <div id="disk-list"></div>
 </section>
 <main class="contents">
-<div class="contents-head">
-<nav id="path" aria-label="Folder path"></nav>
-<div class="meta">
-<div class="actions"><button type="button">Open in Explorer</button><button type="button">Refresh</button></div>
-<span id="total"></span>
-</div>
-</div>
-<div id="rows"></div>
+  <div class="contents-head">
+    <nav id="path" aria-label="Folder path"></nav>
+    <div class="actions">
+      <button type="button" id="explorer"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg><span>Open in Explorer</span></button>
+      <button type="button" id="refresh"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg><span id="refresh-text">Refresh</span></button>
+    </div>
+  </div>
+  <div id="summary">
+    <p id="total"><span id="amount"></span> <span id="unit"></span> <span id="total-of"></span></p>
+    <div id="gauge" aria-hidden="true"></div>
+    <ul class="legend" aria-label="Share of the disk">
+      <li id="legend-here"><span class="cell here"></span>This folder <b></b></li>
+      <li id="legend-used"><span class="cell"></span><span id="used-label">Used</span> <b></b></li>
+      <li id="legend-free"><span class="cell"></span>Free <b></b></li>
+    </ul>
+  </div>
+  <div class="scan-line" aria-hidden="true"></div>
+  <div id="columns"><span class="col-name">Name</span><span class="col-share">Share</span><span class="col-size">Size</span></div>
+  <ul id="rows"></ul>
 </main>
-</div>
+<svg width="0" height="0" class="sprite" aria-hidden="true">
+  <symbol id="i-drive" viewBox="0 0 20 20"><path d="M4.6 4.2h10.8l2.1 6.3v3.8a1.5 1.5 0 0 1-1.5 1.5H4a1.5 1.5 0 0 1-1.5-1.5v-3.8zM2.5 10.5h15M14 13.2h.6"/></symbol>
+  <symbol id="i-drive-off" viewBox="0 0 20 20"><path d="M7.5 4.2h7.9l2.1 6.3v3.8M14.6 15.8H4a1.5 1.5 0 0 1-1.5-1.5v-3.8l1.7-5M2.5 10.5h6.8M13 10.5h4.5M3 2.5l14.5 15"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 20 20"><path class="solid" d="M2 5.2c0-1 .8-1.7 1.7-1.7h3.5c.5 0 1 .2 1.3.6l1.1 1.3h6.7c1 0 1.7.8 1.7 1.7v7.7c0 1-.8 1.7-1.7 1.7H3.7c-1 0-1.7-.8-1.7-1.7z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 20 20"><path d="M5.5 2.7h5.8l4 4v9.1a1.5 1.5 0 0 1-1.5 1.5H5.5A1.5 1.5 0 0 1 4 15.8V4.2a1.5 1.5 0 0 1 1.5-1.5zM11 2.9V7h4.1"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 20 20"><path d="M7.5 4.5L13 10l-5.5 5.5"/></symbol>
+  <symbol id="i-open" viewBox="0 0 20 20"><path d="M11.5 3.5h5v5M16.2 3.8L9.5 10.5M8 4.5H5A1.5 1.5 0 0 0 3.5 6v9A1.5 1.5 0 0 0 5 16.5h9a1.5 1.5 0 0 0 1.5-1.5v-3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 20 20"><path d="M16.2 8.5A6.5 6.5 0 0 0 4.7 6.3L3.3 8M3.3 4v4h4M3.8 11.5a6.5 6.5 0 0 0 11.5 2.2l1.4-1.7M16.7 16v-4h-4"/></symbol>
+</svg>
 <script>
 // Sample data. A folder is [name, GB] or [name, [children]].
 const DISKS = [
@@ -86,17 +72,19 @@ const DISKS = [
     ['Camera imports', [['Card copies', 118], ['Selects', 26]]],
     ['Offline films', 74], ['Work copy', 41]] }
 ];
-const ALMOST_FULL = 0.9;
+const ALMOST_FULL = 90;
+const CELLS = 50;
 const sum = (v) => (Array.isArray(v) ? v.reduce((t, k) => t + sum(k[1]), 0) : v);
 const size = (gb) => (gb >= 1000 ? +(gb / 1000).toFixed(2) + ' TB' : gb + ' GB');
+const percent = (part, whole) => Math.round((part / whole) * 100);
+const icon = (name, more = '') => `<svg class="icon ${more}" aria-hidden="true"><use href="#i-${name}"/></svg>`;
 
-const CHEVRON = '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4" fill="none" stroke="#6a757c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
 const $ = (id) => document.getElementById(id);
 let path = ['System'];
 
-function button(className, html, onClick) {
-  const el = document.createElement('button');
-  el.type = 'button';
+function make(tag, className, html, onClick) {
+  const el = document.createElement(tag);
+  if (tag === 'button') el.type = 'button';
   el.className = className;
   el.innerHTML = html;
   el.onclick = onClick;
@@ -117,38 +105,52 @@ function render() {
 
   $('disk-list').replaceChildren(...DISKS.map((d) => {
     const used = sum(d.tree);
-    const tight = used / d.cap >= ALMOST_FULL;
-    const pct = Math.round((used / d.cap) * 100) + '%';
-    const free = size(d.cap - used) + ' free of ' + size(d.cap);
-    const note = d.offline ?? (tight ? 'Almost full, ' + free : free);
-    const el = button('disk' + (tight ? ' tight' : ''),
-      `<span class="disk-head"><span>${d.name}</span><span class="disk-pct">${pct}</span></span>
-       <span class="disk-track"><span class="disk-fill" style="width: ${pct}"></span></span>
-       <span class="disk-note">${note}</span>`,
+    const full = percent(used, d.cap);
+    const free = `${size(d.cap - used)} free of ${size(d.cap)}`;
+    const tight = full >= ALMOST_FULL;
+    const el = make('button', `disk${tight ? ' tight' : ''}${d.offline ? ' offline' : ''}`,
+      `<span class="disk-head">${icon(d.offline ? 'drive-off' : 'drive')}<span class="name">${d.name}</span><span class="disk-pct">${full}%</span></span>
+       <span class="disk-track"><span class="disk-fill" style="width: ${full}%"></span></span>
+       <span class="disk-note">${d.offline ?? (tight ? `Almost full, ${free}` : free)}</span>`,
       () => go([d.name], '.disk[aria-pressed="true"]'));
     el.setAttribute('aria-pressed', d === disk);
     return el;
   }));
 
-  $('path').replaceChildren(...path.flatMap((name, k) => {
-    const crumb = button('crumb', name, () => go(path.slice(0, k + 1), '.crumb:last-child'));
-    if (k === 0) return [crumb];
-    const sep = document.createElement('span');
-    sep.className = 'sep';
-    sep.setAttribute('aria-hidden', 'true');
-    sep.textContent = '/';
-    return [sep, crumb];
+  $('path').replaceChildren(...path.map((name, k) => {
+    const step = make('span', 'step', k < path.length - 1 ? '<span class="slash" aria-hidden="true">/</span>' : '');
+    step.prepend(make('button', 'crumb name', name, () => go(path.slice(0, k + 1), '.step:last-child .crumb')));
+    return step;
   }));
 
-  $('total').textContent = size(sum(inside)) + ' used';
+  const top = path.length === 1;
+  const here = sum(inside);
+  const full = percent(sum(disk.tree), disk.cap);
+  const inHere = percent(here, disk.cap);
+  $('summary').className = `${full >= ALMOST_FULL ? 'tight' : ''} ${disk.offline ? 'offline' : ''}`;
+  [$('amount').textContent, $('unit').textContent] = size(here).split(' ');
+  $('total-of').textContent = (top ? `used of ${size(disk.cap)}` : 'used in this folder') + (disk.offline ? ' when last seen' : '');
+  const rest = top ? 'used' : 'other';
+  $('gauge').innerHTML = Array.from({ length: CELLS }, (_, i) => {
+    const at = (i / CELLS) * 100 + 1;
+    return `<span class="cell ${!top && at <= inHere ? 'here' : at <= full ? rest : ''}"></span>`;
+  }).join('');
+  $('legend-here').hidden = top;
+  $('legend-here').querySelector('b').textContent = `${inHere}%`;
+  $('legend-used').querySelector('.cell').className = `cell ${rest}`;
+  $('used-label').textContent = top ? 'Used' : 'Other used space';
+  $('legend-used').querySelector('b').textContent = `${top ? full : full - inHere}%`;
+  $('legend-free').querySelector('b').textContent = `${100 - full}%`;
 
   $('rows').replaceChildren(...items.map((item) => {
-    const el = button('row',
-      `<span class="row-head"><span>${item.name}</span>${item.folder ? CHEVRON : ''}<span class="row-size">${size(item.gb)}</span></span>
-       <span class="row-track"><span class="row-bar" style="width: ${(item.gb / items[0].gb) * 100}%"></span></span>`,
-      () => go([...path, item.name], '.crumb:last-child'));
-    el.disabled = !item.folder;
-    return el;
+    const li = document.createElement('li');
+    li.append(make(item.folder ? 'button' : 'div', 'row',
+      `${icon(item.folder ? 'folder' : 'file')}<span class="name">${item.name}</span>
+       <span class="row-track"><span class="row-bar" style="width: ${(item.gb / items[0].gb) * 100}%"></span></span>
+       <span class="row-share">${percent(item.gb, here)}%</span><span class="row-size">${size(item.gb)}</span>
+       ${item.folder ? icon('chevron', 'chevron') : ''}`,
+      item.folder ? () => go([...path, item.name], '.step:last-child .crumb') : null));
+    return li;
   }));
 }
 
