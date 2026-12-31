@@ -14,6 +14,8 @@
 ; Never change it: a new one would install beside the old version.
 #define AppId "{ABD58924-C532-41FC-932D-18CE3D1CBC65}"
 #define AppExe "disk-viewer.exe"
+; The command line and MCP server. An installation ends it when it runs.
+#define CliExe "disk-viewer-cli.exe"
 
 ; Where version 1.0.0 was installed too: MCP configs point at disk-viewer-cli.exe in it. The data folder holds the saved
 ; scans.

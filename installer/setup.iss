@@ -68,6 +68,56 @@ begin
     Result := ExpandConstant('{#AppDir}');
 end;
 
+{ In window.iss. }
+function InUse(const Path: String): Boolean; forward;
+
+{ Ends every process that runs this very file. A copy of it elsewhere goes on. }
+procedure EndProcesses(const Path: String);
+var
+  Locator, Service, Found, Process: Variant;
+  I: Integer;
+begin
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\cimv2');
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = ''' + ExtractFileName(Path) + '''');
+    for I := 0 to Found.Count - 1 do
+    begin
+      Process := Found.ItemIndex(I);
+      { Null for a process of another user. }
+      if not VarIsNull(Process.ExecutablePath) then
+        if CompareText(Process.ExecutablePath, Path) = 0 then
+        begin
+          Log(Format('Ending %s, process %d', [Path, Integer(Process.ProcessId)]));
+          Process.Terminate;
+        end;
+    end;
+  except
+    Log('Not every process was ended: ' + GetExceptionMessage);
+  end;
+end;
+
+{ An AI model that is connected keeps the command line running, often unseen. It holds nothing that could be lost, so it is
+  ended and not asked for. This runs before the check in window.iss, which still stops when the file stays in use. Not
+  while the app is open: then nothing gets installed. }
+<event('PrepareToInstall')>
+function EndCommandLine(var NeedsRestart: Boolean): String;
+var
+  Cli: String;
+  Tries: Integer;
+begin
+  Result := '';
+  Cli := ExpandConstant('{app}\{#CliExe}');
+  Tries := 0;
+  { Again, as a client may start it anew. }
+  while (Tries < 10) and InUse(Cli) and not InUse(ExpandConstant('{app}\{#AppExe}')) do
+  begin
+    EndProcesses(Cli);
+    Sleep(200);
+    Tries := Tries + 1;
+  end;
+end;
+
 { Only once our files are in place, so that a failed installation leaves 1.0.0 registered as it was. }
 <event('CurStepChanged')>
 procedure ForgetOldVersion(CurStep: TSetupStep);

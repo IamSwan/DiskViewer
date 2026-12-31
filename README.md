@@ -42,7 +42,7 @@ out\shots.exe <folder>
 
 ## Install and update
 
-The installer puts the app in `%LOCALAPPDATA%\Disk Viewer`. It installs over version 1.0.0, keeps its saved scans, and removes what 1.0.0 left in the registry and its web cache. Close the app, and any AI model connected to the command line below, before you install.
+The installer puts the app in `%LOCALAPPDATA%\Disk Viewer`. It installs over version 1.0.0, keeps its saved scans, and removes what 1.0.0 left in the registry and its web cache. Close the app before you install. The command line below is ended if it runs, so an AI model connected to it has to reconnect afterwards.
 
 Uninstalling asks whether to keep the saved scans.
 
@@ -78,7 +78,7 @@ Other clients usually take this, with your user name in the path:
 }
 ```
 
-Connecting it shows the model your folder and file names. A connected client keeps the program running, so close it before updating or uninstalling.
+Connecting it shows the model your folder and file names. A connected client keeps the program running: an update ends it, but close the client before uninstalling.
 
 ## Licences
 
